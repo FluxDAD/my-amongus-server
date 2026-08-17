@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ImpostorFunPlugin</RootNamespace>
+    <AssemblyName>ImpostorFunPlugin</AssemblyName>
+
+    <!-- Plugins werden von Impostor.Server nicht "installiert", sondern als DLL
+         inkl. Abhaengigkeiten in den plugins/-Ordner des Servers kopiert. -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Exakt gepinnt: ein Wildcard wie "0.*" zieht bei jedem Restore ungeprueft
+         die neueste passende Version und macht Builds nicht reproduzierbar.
+         ACHTUNG: 0.* loest auf das Stub-Paket 0.0.1 auf - fuer einen echten Build
+         hier die Version deines Servers eintragen (aktuell veroeffentlicht: 1.10.6). -->
+    <PackageReference Include="Impostor.Api" Version="[0.0.1]" />
+  </ItemGroup>
+
+</Project>
