@@ -1,5 +1,6 @@
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth.Customization;
+using ImpostorFunPlugin.Support;
 using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.GameModes;
@@ -27,13 +28,22 @@ public static class HotPotato
 
         if (players.Count == 0)
         {
+            logger.LogWarning("[HotPotato] Kein lebender Spieler gefunden - es wird keine Kartoffel vergeben.");
+            session.PotatoHolderPlayerId = null;
             return;
         }
 
         var chosen = players[Rng.Next(players.Count)];
-        session.PotatoHolderPlayerId = chosen.Character!.PlayerInfo!.PlayerId;
+        if (chosen.Character?.PlayerInfo is not { } chosenInfo)
+        {
+            logger.LogWarning("[HotPotato] Ausgewaehlter Spieler hat keine PlayerInfo - es wird keine Kartoffel vergeben.");
+            session.PotatoHolderPlayerId = null;
+            return;
+        }
 
-        BroadcastPotatoStatus(game, chosen.Character.PlayerInfo.PlayerName, logger);
+        session.PotatoHolderPlayerId = chosenInfo.PlayerId;
+
+        BroadcastPotatoStatus(game, chosenInfo.PlayerName, logger);
         StartTimer(game, session, logger);
     }
 
@@ -49,61 +59,69 @@ public static class HotPotato
         IPlayerControl victim,
         ILogger logger)
     {
-        var killerId = killer.PlayerInfo!.PlayerId;
-        if (session.PotatoHolderPlayerId != killerId)
+        if (killer.PlayerInfo is not { } killerInfo || victim.PlayerInfo is not { } victimInfo)
+        {
+            logger.LogWarning("[HotPotato] Beruehrung ohne PlayerInfo - Kartoffel wird nicht weitergegeben.");
+            return;
+        }
+
+        if (session.PotatoHolderPlayerId != killerInfo.PlayerId)
         {
             // Nicht der aktuelle Kartoffel-Traeger -> normales Verhalten
             // (in Hot-Potato-Runden i.d.R. Kills generell deaktivieren, siehe Commands).
             return;
         }
 
-        session.PotatoTimer?.Cancel();
+        session.PotatoHolderPlayerId = victimInfo.PlayerId;
 
-        var victimId = victim.PlayerInfo!.PlayerId;
-        session.PotatoHolderPlayerId = victimId;
-
-        BroadcastPotatoStatus(game, victim.PlayerInfo.PlayerName, logger);
+        BroadcastPotatoStatus(game, victimInfo.PlayerName, logger);
         StartTimer(game, session, logger);
     }
 
     private static void StartTimer(IGame game, GameSession session, ILogger logger)
     {
+        if (session.PotatoTimer is { } previousTimer)
+        {
+            previousTimer.Cancel();
+            previousTimer.Dispose();
+        }
+
         session.PotatoTimer = new CancellationTokenSource();
         var token = session.PotatoTimer.Token;
         var timeout = session.PotatoTimeoutSeconds;
 
-        _ = RunAsync();
+        BackgroundTask.Run(RunAsync, logger, $"Hot-Potato-Timer ({timeout}s)");
 
         async Task RunAsync()
         {
-            try
+            await Task.Delay(TimeSpan.FromSeconds(timeout), token);
+            token.ThrowIfCancellationRequested();
+
+            if (session.PotatoHolderPlayerId is not { } holderId)
             {
-                await Task.Delay(TimeSpan.FromSeconds(timeout), token);
-                if (token.IsCancellationRequested || session.PotatoHolderPlayerId is not { } holderId)
-                {
-                    return;
-                }
+                logger.LogWarning("[HotPotato] Timer abgelaufen, aber kein Kartoffel-Traeger gesetzt.");
+                return;
+            }
 
-                var holder = game.Players.FirstOrDefault(p => p.Character?.PlayerInfo?.PlayerId == holderId);
-                if (holder?.Character is null)
-                {
-                    return;
-                }
-
-                logger.LogInformation(
-                    "[HotPotato] Timer abgelaufen - {Player} stirbt.",
-                    holder.Character.PlayerInfo?.PlayerName);
-
-                // Der Kartoffel-Traeger stirbt wirklich, wenn der Timer ablaeuft.
-                await GameEndHelper.KillPlayerAsync(holder.Character);
-
-                // Naechste Runde: neuen zufaelligen Traeger unter den Ueberlebenden waehlen.
+            var holder = game.Players.FirstOrDefault(p => p.Character?.PlayerInfo?.PlayerId == holderId);
+            if (holder?.Character is null)
+            {
+                logger.LogWarning(
+                    "[HotPotato] Kartoffel-Traeger {PlayerId} ist nicht mehr im Spiel - neue Vergabe.",
+                    holderId);
                 AssignRandomHolder(game, session, logger);
+                return;
             }
-            catch (TaskCanceledException)
-            {
-                // Kartoffel wurde vorher weitergegeben -> kein Tod.
-            }
+
+            logger.LogInformation(
+                "[HotPotato] Timer abgelaufen - {Player} stirbt.",
+                holder.Character.PlayerInfo?.PlayerName);
+
+            // Der Kartoffel-Traeger stirbt wirklich, wenn der Timer ablaeuft.
+            await GameEndHelper.KillPlayerAsync(holder.Character);
+
+            // Naechste Runde: neuen zufaelligen Traeger unter den Ueberlebenden waehlen.
+            AssignRandomHolder(game, session, logger);
         }
     }
 

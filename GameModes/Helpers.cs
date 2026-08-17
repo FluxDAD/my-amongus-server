@@ -28,9 +28,13 @@ public static class VentHelper
 /// </summary>
 public static class ShapeshiftHelper
 {
-    public static async Task ForceRevertAfterAsync(IPlayerControl playerControl, int seconds)
+    public static async Task ForceRevertAfterAsync(
+        IPlayerControl playerControl,
+        int seconds,
+        CancellationToken token = default)
     {
-        await Task.Delay(TimeSpan.FromSeconds(seconds));
+        await Task.Delay(TimeSpan.FromSeconds(seconds), token);
+        token.ThrowIfCancellationRequested();
 
         // BEISPIEL (anzupassen an deine Impostor.Api-Version):
         // await playerControl.RpcShapeshiftAsync(playerControl, shouldAnimate: true, revert: true);

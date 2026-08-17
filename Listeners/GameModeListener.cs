@@ -2,7 +2,9 @@ using Impostor.Api.Events;
 using Impostor.Api.Events.Player;
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth;
+using Impostor.Api.Innersloth.Customization;
 using ImpostorFunPlugin.GameModes;
+using ImpostorFunPlugin.Support;
 using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.Listeners;
@@ -60,19 +62,42 @@ public class GameModeListener
     [EventListener]
     public async Task OnPlayerJoinedGame(IPlayerJoinedGameEvent e)
     {
-        if (e.ClientPlayer.Character is not null)
+        var character = e.ClientPlayer.Character;
+        if (character is null)
         {
-            await UnlockAllHelper.ApplyAsync(e.ClientPlayer.Character);
+            _logger.LogDebug("[Join] Client {ClientId} hat noch keinen Character - Kosmetik/Level werden uebersprungen.", e.ClientPlayer.Client.Id);
+            return;
         }
 
-        var isHost = e.ClientPlayer.Client.Id == e.Game.HostId;
-        if (isHost && e.ClientPlayer.Character is not null)
+        var playerName = character.PlayerInfo?.PlayerName;
+
+        // Beide Helfer sind reine Komfort-Features: schlaegt einer fehl, darf das
+        // den Beitritt nicht abbrechen - der Fehler muss aber im Log landen.
+        try
         {
-            await HostLevelHelper.ApplyAsync(e.ClientPlayer.Character);
+            await UnlockAllHelper.ApplyAsync(character);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[UnlockAll] Konnte Kosmetik fuer {Player} nicht freischalten.", playerName);
+        }
+
+        if (e.ClientPlayer.Client.Id != e.Game.HostId)
+        {
+            return;
+        }
+
+        try
+        {
+            await HostLevelHelper.ApplyAsync(character);
             _logger.LogInformation(
                 "[HostLevel] Host-Level fuer {Player} auf {Level} gesetzt.",
-                e.ClientPlayer.Character.PlayerInfo?.PlayerName,
+                playerName,
                 HostLevelHelper.DesiredHostLevel);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[HostLevel] Konnte Host-Level fuer {Player} nicht setzen.", playerName);
         }
     }
 
@@ -84,11 +109,19 @@ public class GameModeListener
         // Punkt 5: /roundtime -> Rundenzeit-Timer starten. Nach Ablauf gewinnt die Crew.
         if (session.RoundTimeSeconds is { } seconds)
         {
-            session.RoundTimer?.Cancel();
+            if (session.RoundTimer is { } previousTimer)
+            {
+                previousTimer.Cancel();
+                previousTimer.Dispose();
+            }
+
             session.RoundTimer = new CancellationTokenSource();
             var token = session.RoundTimer.Token;
 
-            _ = RunRoundTimerAsync(e.Game, seconds, token);
+            BackgroundTask.Run(
+                () => RunRoundTimerAsync(e.Game, seconds, token),
+                _logger,
+                $"Rundenzeit-Timer ({seconds}s)");
         }
 
         // MODUS 2: Hot Potato -> zufaelligen Spieler mit der Kartoffel starten.
@@ -106,24 +139,14 @@ public class GameModeListener
 
     private async Task RunRoundTimerAsync(IGame game, int seconds, CancellationToken token)
     {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(seconds), token);
-            if (token.IsCancellationRequested)
-            {
-                return;
-            }
+        await Task.Delay(TimeSpan.FromSeconds(seconds), token);
+        token.ThrowIfCancellationRequested();
 
-            _logger.LogInformation("[Roundtime] Zeit abgelaufen - Crew gewinnt.");
-            // GameHelper.EndGameCrewWin(game); // Passe an die tatsaechliche
-            // Impostor.Api-Methode zum erzwungenen Spielende an, z.B.
-            // game.GameNet.GameData... oder eine eigene RPC-Broadcast-Loesung.
-            await GameEndHelper.EndGameAsync(game, crewWins: true);
-        }
-        catch (TaskCanceledException)
-        {
-            // Runde wurde vorher regulaer beendet -> nichts zu tun.
-        }
+        _logger.LogInformation("[Roundtime] Zeit abgelaufen - Crew gewinnt.");
+        // GameHelper.EndGameCrewWin(game); // Passe an die tatsaechliche
+        // Impostor.Api-Methode zum erzwungenen Spielende an, z.B.
+        // game.GameNet.GameData... oder eine eigene RPC-Broadcast-Loesung.
+        await GameEndHelper.EndGameAsync(game, crewWins: true);
     }
 
     // =====================================================================
@@ -140,19 +163,29 @@ public class GameModeListener
             return;
         }
 
-        var playerId = e.PlayerControl.PlayerInfo!.PlayerId;
+        if (e.PlayerControl.PlayerInfo is not { } playerInfo)
+        {
+            _logger.LogWarning("[SNS] Vent-Eintritt ohne PlayerInfo - Zeitlimit kann nicht gesetzt werden.");
+            return;
+        }
+
+        var playerId = playerInfo.PlayerId;
         session.VentEnteredAt[playerId] = DateTime.UtcNow;
 
         // Bestehenden Kick-Timer fuer diesen Spieler abbrechen und neu starten.
-        if (session.VentKickTimers.TryGetValue(playerId, out var oldCts))
+        if (session.VentKickTimers.Remove(playerId, out var oldCts))
         {
             oldCts.Cancel();
+            oldCts.Dispose();
         }
 
         var cts = new CancellationTokenSource();
         session.VentKickTimers[playerId] = cts;
 
-        _ = KickFromVentAfterDelayAsync(e.Game, e.PlayerControl, session, cts.Token);
+        BackgroundTask.Run(
+            () => KickFromVentAfterDelayAsync(e.PlayerControl, session, playerId, cts.Token),
+            _logger,
+            $"Vent-Zeitlimit fuer {playerInfo.PlayerName}");
     }
 
     /// <summary>Verlaesst der Spieler den Schacht von selbst, Cooldown setzen und Timer stoppen.</summary>
@@ -165,12 +198,18 @@ public class GameModeListener
             return;
         }
 
-        var playerId = e.PlayerControl.PlayerInfo!.PlayerId;
+        if (e.PlayerControl.PlayerInfo is not { } playerInfo)
+        {
+            _logger.LogWarning("[SNS] Vent-Austritt ohne PlayerInfo - Cooldown kann nicht gesetzt werden.");
+            return;
+        }
 
-        if (session.VentKickTimers.TryGetValue(playerId, out var cts))
+        var playerId = playerInfo.PlayerId;
+
+        if (session.VentKickTimers.Remove(playerId, out var cts))
         {
             cts.Cancel();
-            session.VentKickTimers.Remove(playerId);
+            cts.Dispose();
         }
 
         session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
@@ -186,43 +225,51 @@ public class GameModeListener
             return;
         }
 
-        var playerId = e.PlayerControl.PlayerInfo!.PlayerId;
-        if (session.VentCooldownUntil.TryGetValue(playerId, out var until) && DateTime.UtcNow < until)
+        if (e.PlayerControl.PlayerInfo is not { } playerInfo)
+        {
+            _logger.LogWarning("[SNS] Vent-Versuch ohne PlayerInfo - Cooldown kann nicht geprueft werden.");
+            return;
+        }
+
+        if (session.VentCooldownUntil.TryGetValue(playerInfo.PlayerId, out var until) && DateTime.UtcNow < until)
         {
             e.IsCancelled = true; // Cooldown aktiv -> Betreten verhindern.
         }
     }
 
     private async Task KickFromVentAfterDelayAsync(
-        IGame game,
-        Impostor.Api.Innersloth.Customization.IPlayerControl playerControl,
+        IPlayerControl playerControl,
         GameSession session,
+        byte playerId,
         CancellationToken token)
     {
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(GameSession.SnsVentMaxSeconds), token);
-            if (token.IsCancellationRequested)
-            {
-                return;
-            }
+            token.ThrowIfCancellationRequested();
 
             // Spieler zwangsweise aus dem Schacht werfen.
             // Die exakte API-Methode heisst je nach Version z.B.
             // playerControl.ExitVent(ventId) oder wird ueber ein RPC broadcastet.
             await VentHelper.ForceExitVentAsync(playerControl);
 
-            var playerId = playerControl.PlayerInfo!.PlayerId;
-            session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
-            session.VentKickTimers.Remove(playerId);
-
+            // Cooldown auch dann setzen, wenn der Rauswurf oben fehlschlaegt:
+            // sonst kaeme der Spieler durch einen API-Fehler um die Abklingzeit
+            // herum. Deshalb steht das Aufraeumen im finally-Block.
             _logger.LogInformation(
                 "[SNS] {Player} wurde nach {Sekunden}s aus dem Schacht geworfen (10s Cooldown).",
                 playerControl.PlayerInfo?.PlayerName, GameSession.SnsVentMaxSeconds);
         }
-        catch (TaskCanceledException)
+        finally
         {
-            // Spieler ist regulaer ausgestiegen, bevor die Zeit ablief.
+            if (!token.IsCancellationRequested)
+            {
+                session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
+                if (session.VentKickTimers.Remove(playerId, out var cts))
+                {
+                    cts.Dispose();
+                }
+            }
         }
     }
 
@@ -239,7 +286,10 @@ public class GameModeListener
         // Manche Impostor.Api-Versionen erlauben, die Dauer direkt am Event zu setzen.
         // Falls nicht vorhanden, muss die Rueckverwandlung manuell nach 25s per RPC
         // ausgeloest werden (siehe ShapeshiftHelper).
-        _ = ShapeshiftHelper.ForceRevertAfterAsync(e.PlayerControl, GameSession.SnsShapeshiftDurationSeconds);
+        BackgroundTask.Run(
+            () => ShapeshiftHelper.ForceRevertAfterAsync(e.PlayerControl, GameSession.SnsShapeshiftDurationSeconds),
+            _logger,
+            $"Rueckverwandlung von {e.PlayerControl.PlayerInfo?.PlayerName}");
     }
 
     // =====================================================================
@@ -255,7 +305,13 @@ public class GameModeListener
             return;
         }
 
-        HotPotato.OnTouch(e.Game, session, e.ClientPlayer.Character, e.PlayerControl, _logger);
+        if (e.ClientPlayer.Character is not { } toucher)
+        {
+            _logger.LogWarning("[HotPotato] Murder-Event ohne Character des Ausloesers - Kartoffel wird nicht weitergegeben.");
+            return;
+        }
+
+        HotPotato.OnTouch(e.Game, session, toucher, e.PlayerControl, _logger);
     }
 
     // =====================================================================
@@ -271,7 +327,13 @@ public class GameModeListener
             return;
         }
 
-        Infection.OnTouch(session, e.ClientPlayer.Character, e.PlayerControl, _logger);
+        if (e.ClientPlayer.Character is not { } toucher)
+        {
+            _logger.LogWarning("[Infection] Murder-Event ohne Character des Ausloesers - Infektion wird nicht uebertragen.");
+            return;
+        }
+
+        Infection.OnTouch(session, toucher, e.PlayerControl, _logger);
         // Verhindert, dass die Beruehrung als "echter" Kill gewertet wird
         // (Opfer soll infiziert werden, nicht sterben/Leiche hinterlassen).
         e.IsCancelled = true;

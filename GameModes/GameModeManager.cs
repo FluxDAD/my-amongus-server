@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth;
+using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.GameModes;
 
@@ -21,24 +23,32 @@ public enum GameMode
 /// </summary>
 public class GameModeManager
 {
-    private readonly Dictionary<IGame, GameSession> _sessions = new();
+    // Event-Handler laufen parallel fuer mehrere Lobbys: eine normale
+    // Dictionary koennte dabei intern korrumpieren und spaeter mit scheinbar
+    // unerklaerlichen Ausnahmen aus Event-Handlern auffallen.
+    private readonly ConcurrentDictionary<IGame, GameSession> _sessions = new();
 
-    public GameSession GetOrCreateSession(IGame game)
+    public GameSession GetOrCreateSession(IGame game) =>
+        _sessions.GetOrAdd(game, static g => new GameSession(g));
+
+    /// <summary>
+    /// Entfernt die Session und raeumt deren Timer auf. Fehler beim Aufraeumen
+    /// werden geloggt (statt verschluckt), verhindern aber nicht das Entfernen.
+    /// </summary>
+    public void RemoveSession(IGame game, ILogger? logger = null)
     {
-        if (!_sessions.TryGetValue(game, out var session))
+        if (!_sessions.TryRemove(game, out var session))
         {
-            session = new GameSession(game);
-            _sessions[game] = session;
+            return;
         }
-        return session;
-    }
 
-    public void RemoveSession(IGame game)
-    {
-        if (_sessions.TryGetValue(game, out var session))
+        try
         {
             session.Dispose();
-            _sessions.Remove(game);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "[Session] Aufraeumen der Session fuer Spiel {Code} fehlgeschlagen.", game.Code);
         }
     }
 }
@@ -86,12 +96,57 @@ public class GameSession : IDisposable
 
     public void Dispose()
     {
-        RoundTimer?.Cancel();
-        PotatoTimer?.Cancel();
+        // Jeden Timer einzeln abbrechen: ein fehlgeschlagenes Cancel() darf die
+        // restlichen Timer nicht am Aufraeumen hindern (sonst laufen sie weiter
+        // und feuern in eine bereits beendete Runde). Gesammelte Fehler werden
+        // anschliessend gebuendelt weitergegeben.
+        var failures = new List<Exception>();
+
+        CancelAndDispose(failures, RoundTimer);
+        RoundTimer = null;
+
+        CancelAndDispose(failures, PotatoTimer);
+        PotatoTimer = null;
+
         foreach (var cts in VentKickTimers.Values)
+        {
+            CancelAndDispose(failures, cts);
+        }
+        VentKickTimers.Clear();
+
+        if (failures.Count > 0)
+        {
+            throw new AggregateException("Timer der Session konnten nicht vollstaendig abgebrochen werden.", failures);
+        }
+    }
+
+    private static void CancelAndDispose(List<Exception> failures, CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
         {
             cts.Cancel();
         }
-        VentKickTimers.Clear();
+        catch (ObjectDisposedException)
+        {
+            // Timer war schon aufgeraeumt - erwarteter, harmloser Fall.
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
+        }
+
+        try
+        {
+            cts.Dispose();
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
+        }
     }
 }

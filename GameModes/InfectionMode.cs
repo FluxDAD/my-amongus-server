@@ -28,16 +28,22 @@ public static class Infection
 
         if (players.Count == 0)
         {
+            logger.LogWarning("[Infection] Kein lebender Spieler gefunden - es wird kein Patient Null bestimmt.");
             return;
         }
 
         var patientZero = players[Rng.Next(players.Count)];
-        var playerId = patientZero.Character!.PlayerInfo!.PlayerId;
-        session.InfectedPlayerIds.Add(playerId);
+        if (patientZero.Character?.PlayerInfo is not { } patientInfo)
+        {
+            logger.LogWarning("[Infection] Ausgewaehlter Spieler hat keine PlayerInfo - es wird kein Patient Null bestimmt.");
+            return;
+        }
+
+        session.InfectedPlayerIds.Add(patientInfo.PlayerId);
 
         logger.LogInformation(
             "[Infection] {Player} ist der primaere Infizierte (Patient Null).",
-            patientZero.Character.PlayerInfo.PlayerName);
+            patientInfo.PlayerName);
 
         // Optional: Farbe/Kosmetik des Patient Null visuell hervorheben,
         // z.B. via game.GameNet-RPC fuer SetColor.
@@ -49,25 +55,29 @@ public static class Infection
     /// </summary>
     public static void OnTouch(GameSession session, IPlayerControl toucher, IPlayerControl victim, ILogger logger)
     {
-        var toucherId = toucher.PlayerInfo!.PlayerId;
-        if (!session.InfectedPlayerIds.Contains(toucherId))
+        if (toucher.PlayerInfo is not { } toucherInfo || victim.PlayerInfo is not { } victimInfo)
+        {
+            logger.LogWarning("[Infection] Beruehrung ohne PlayerInfo - Infektion wird nicht uebertragen.");
+            return;
+        }
+
+        if (!session.InfectedPlayerIds.Contains(toucherInfo.PlayerId))
         {
             // Nur Infizierte koennen andere anstecken.
             return;
         }
 
-        var victimId = victim.PlayerInfo!.PlayerId;
-        if (session.InfectedPlayerIds.Contains(victimId))
+        if (session.InfectedPlayerIds.Contains(victimInfo.PlayerId))
         {
             // Bereits infiziert -> nichts zu tun.
             return;
         }
 
-        session.InfectedPlayerIds.Add(victimId);
+        session.InfectedPlayerIds.Add(victimInfo.PlayerId);
 
         logger.LogInformation(
             "[Infection] {Player} wurde von {Toucher} infiziert.",
-            victim.PlayerInfo.PlayerName, toucher.PlayerInfo.PlayerName);
+            victimInfo.PlayerName, toucherInfo.PlayerName);
 
         // Optional: Kosmetik/Farbe des neu Infizierten anpassen, damit andere
         // Infizierte ihn erkennen (z.B. per RPC SetColor/SetSkin broadcasten).

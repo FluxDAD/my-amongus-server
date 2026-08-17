@@ -40,6 +40,32 @@ public class PluginCommands
     [Impostor.Api.Events.EventListener]
     public async Task OnPlayerChatCommand(IPlayerChatEvent e)
     {
+        try
+        {
+            await ExecuteCommandAsync(e);
+        }
+        catch (OperationCanceledException)
+        {
+            // Server/Lobby wird gerade beendet - Befehl bewusst verwerfen.
+            _logger.LogDebug("[Cmd] Befehl '{Message}' wurde durch Abbruch beendet.", e.Message);
+        }
+        catch (Exception ex)
+        {
+            // Ohne dieses Netz landet die Ausnahme im Event-Pipeline-Dispatcher
+            // von Impostor.Server: der Spieler bekommt keine Rueckmeldung und je
+            // nach Version wird die restliche Listener-Kette uebersprungen.
+            _logger.LogError(
+                ex,
+                "[Cmd] Befehl '{Message}' von {Sender} ist fehlgeschlagen.",
+                e.Message,
+                e.PlayerControl.PlayerInfo?.PlayerName);
+
+            await TryReplyAsync(e, "Der Befehl konnte nicht ausgefuehrt werden (siehe Server-Log).");
+        }
+    }
+
+    private async Task ExecuteCommandAsync(IPlayerChatEvent e)
+    {
         var message = e.Message.Trim();
         if (!message.StartsWith('/'))
         {
@@ -169,13 +195,20 @@ public class PluginCommands
             {
                 var newName = string.Join(" ", parts[1..]);
 
+                if (e.PlayerControl.PlayerInfo is null)
+                {
+                    await ReplyAsync(e, "Dein Spieler ist noch nicht vollstaendig geladen - versuche es erneut.");
+                    _logger.LogWarning("[Cmd] /name von {Sender} ohne PlayerInfo abgebrochen.", senderName);
+                    break;
+                }
+
                 // Innersloth begrenzt Namen clientseitig auf 10 Zeichen und
                 // prueft normalerweise auf Eindeutigkeit. Wir setzen den Namen
                 // serverseitig direkt am PlayerInfo, wodurch diese Limits
                 // umgangen werden (auch doppelte/laengere Namen sind moeglich -
                 // clientseitig kann es je nach Innersloth-Version trotzdem zu
                 // visuellen Abschneide-Effekten kommen, das ist rein UI-seitig).
-                e.PlayerControl.PlayerInfo!.PlayerName = newName;
+                e.PlayerControl.PlayerInfo.PlayerName = newName;
 
                 // Signal an alle Clients broadcasten, damit der neue Name
                 // synchron angezeigt wird. RpcSetNameAsync ist eine Platzhalter-
@@ -277,10 +310,10 @@ public class PluginCommands
 
             if (parts.Length == 3)
             {
-                var ok = await _botManager.AddBotWithRandomOutfitAsync(e.Game, name);
-                await ReplyAsync(e, ok
+                var randomResult = await _botManager.AddBotWithRandomOutfitAsync(e.Game, name);
+                await ReplyAsync(e, randomResult == BotOperationResult.Success
                     ? $"Bot '{name}' mit zufaelliger Ausruestung hinzugefuegt."
-                    : $"Bot '{name}' konnte nicht hinzugefuegt werden (siehe Server-Log).");
+                    : DescribeFailure(randomResult, name));
                 return;
             }
 
@@ -301,25 +334,29 @@ public class PluginCommands
             }
 
             var added = await _botManager.AddBotAsync(e.Game, name, colorId, hatId, skinId, petId, visorId);
-            await ReplyAsync(e, added
+            await ReplyAsync(e, added == BotOperationResult.Success
                 ? $"Bot '{name}' hinzugefuegt."
-                : $"Bot '{name}' konnte nicht hinzugefuegt werden (siehe Server-Log).");
+                : DescribeFailure(added, name));
             return;
         }
 
         // /bot remove <Name>
         if (parts.Length == 3 && parts[1].Equals("remove", StringComparison.OrdinalIgnoreCase))
         {
-            var ok = await _botManager.RemoveBotAsync(e.Game, parts[2]);
-            await ReplyAsync(e, ok ? $"Bot '{parts[2]}' entfernt." : $"Bot '{parts[2]}' nicht gefunden.");
+            var removeResult = await _botManager.RemoveBotAsync(e.Game, parts[2]);
+            await ReplyAsync(e, removeResult == BotOperationResult.Success
+                ? $"Bot '{parts[2]}' entfernt."
+                : DescribeFailure(removeResult, parts[2]));
             return;
         }
 
         // /bot clear
         if (parts.Length == 2 && parts[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
         {
-            var removed = await _botManager.ClearBotsAsync(e.Game);
-            await ReplyAsync(e, $"{removed} Bot(s) entfernt.");
+            var (removed, failed) = await _botManager.ClearBotsAsync(e.Game);
+            await ReplyAsync(e, failed == 0
+                ? $"{removed} Bot(s) entfernt."
+                : $"{removed} Bot(s) entfernt, {failed} konnten nicht entfernt werden (siehe Server-Log).");
             return;
         }
 
@@ -336,20 +373,53 @@ public class PluginCommands
                 return;
             }
 
-            var ok = await _botManager.CopyOutfitToBotAsync(e.Game, botName, sourcePlayer);
-            await ReplyAsync(e, ok
+            var copyResult = await _botManager.CopyOutfitToBotAsync(e.Game, botName, sourcePlayer);
+            await ReplyAsync(e, copyResult == BotOperationResult.Success
                 ? $"Outfit von '{sourceName}' auf Bot '{botName}' uebertragen."
-                : $"Bot '{botName}' nicht gefunden oder Outfit konnte nicht gelesen werden.");
+                : DescribeFailure(copyResult, botName));
             return;
         }
 
         await ReplyAsync(e, "Nutzung: /bot add|remove|clear|copy ...");
     }
 
-    private static Task ReplyAsync(IPlayerChatEvent e, string text)
+    /// <summary>Uebersetzt ein Bot-Ergebnis in eine Meldung, die den Grund benennt.</summary>
+    private static string DescribeFailure(BotOperationResult result, string name) => result switch
+    {
+        BotOperationResult.AlreadyExists => $"Es gibt bereits einen Bot namens '{name}'.",
+        BotOperationResult.NotFound => $"Bot '{name}' nicht gefunden.",
+        BotOperationResult.OutfitUnavailable => "Das Outfit des Spielers konnte nicht gelesen werden (OutfitHelper.TryGetOutfit ist noch ein Platzhalter).",
+        _ => $"Aktion fuer Bot '{name}' fehlgeschlagen (siehe Server-Log).",
+    };
+
+    private Task ReplyAsync(IPlayerChatEvent e, string text)
     {
         // BEISPIEL: Systemnachricht nur an den Absender senden.
         // return e.PlayerControl.SendChatToPlayerAsync($"[Plugin] {text}");
+        //
+        // Solange der Versand ein Platzhalter ist, wuerde jede Rueckmeldung -
+        // inklusive Fehlermeldungen - komplett verschwinden. Deshalb wird sie
+        // bis dahin zumindest geloggt, damit Fehler nachvollziehbar bleiben.
+        _logger.LogInformation(
+            "[Cmd] Antwort an {Player}: {Text}",
+            e.PlayerControl.PlayerInfo?.PlayerName,
+            text);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Antwort im Fehlerpfad: schlaegt auch der Versand fehl, darf das den
+    /// urspruenglichen Fehler nicht verdecken.
+    /// </summary>
+    private async Task TryReplyAsync(IPlayerChatEvent e, string text)
+    {
+        try
+        {
+            await ReplyAsync(e, text);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[Cmd] Fehlermeldung konnte nicht an den Spieler gesendet werden.");
+        }
     }
 }
