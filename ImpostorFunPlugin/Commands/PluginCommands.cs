@@ -1,3 +1,4 @@
+using System.Globalization;
 using Impostor.Api.Events.Player;
 using Impostor.Api.Innersloth.Customization;
 using ImpostorFunPlugin.GameModes;
@@ -30,6 +31,12 @@ public class PluginCommands
     {
         "mode", "roundtime", "impostor", "killcd", "bot", "unlockall", "copy", "name",
     };
+
+    /// <summary>Grenzen fuer per Chat gesetzte Werte, damit Spieler den Server nicht ueber Extremwerte lahmlegen.</summary>
+    private const int MinRoundTimeSeconds = 5;
+    private const int MaxRoundTimeSeconds = 24 * 60 * 60;
+    private const float MaxKillCooldownSeconds = 300f;
+    private const int MaxPlayerNameLength = 32;
 
     public PluginCommands(ILogger logger, BotManager botManager)
     {
@@ -79,10 +86,13 @@ public class PluginCommands
             // /roundtime <Sekunden> -> Rundendauer festlegen.
             // -----------------------------------------------------------
             case "roundtime" when parts.Length == 2 && int.TryParse(parts[1], out var seconds):
-                session.RoundTimeSeconds = seconds;
-                await ReplyAsync(e, $"Rundenzeit auf {seconds} Sekunden gesetzt.");
-                _logger.LogInformation("[Cmd] {Sender} setzt /roundtime {Seconds}", senderName, seconds);
+            {
+                var clamped = Math.Clamp(seconds, MinRoundTimeSeconds, MaxRoundTimeSeconds);
+                session.RoundTimeSeconds = clamped;
+                await ReplyAsync(e, $"Rundenzeit auf {clamped} Sekunden gesetzt.");
+                _logger.LogInformation("[Cmd] {Sender} setzt /roundtime {Seconds}", senderName, clamped);
                 break;
+            }
 
             // -----------------------------------------------------------
             // /impostor <Anzahl> -> Anzahl der Impostoren festlegen.
@@ -96,12 +106,21 @@ public class PluginCommands
             // -----------------------------------------------------------
             // /killcd <Sekunden> -> Kill-Cooldown setzen bzw. bypassen (0 = kein Cooldown).
             // -----------------------------------------------------------
-            case "killcd" when parts.Length == 2 && float.TryParse(parts[1], out var cooldown):
-                e.Game.Options.KillCooldown = cooldown;
-                session.BypassKillCooldown = cooldown <= 0f;
-                await ReplyAsync(e, $"Kill-Cooldown auf {cooldown} Sekunden gesetzt.");
-                _logger.LogInformation("[Cmd] {Sender} setzt /killcd {Cooldown}", senderName, cooldown);
+            case "killcd" when parts.Length == 2 && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var cooldown):
+            {
+                if (float.IsNaN(cooldown) || float.IsInfinity(cooldown))
+                {
+                    await ReplyAsync(e, "Kill-Cooldown muss eine endliche Zahl sein.");
+                    break;
+                }
+
+                var clamped = Math.Clamp(cooldown, 0f, MaxKillCooldownSeconds);
+                e.Game.Options.KillCooldown = clamped;
+                session.BypassKillCooldown = clamped <= 0f;
+                await ReplyAsync(e, $"Kill-Cooldown auf {clamped} Sekunden gesetzt.");
+                _logger.LogInformation("[Cmd] {Sender} setzt /killcd {Cooldown}", senderName, clamped);
                 break;
+            }
 
             // -----------------------------------------------------------
             // /mode <classic|sns|potato|infection> -> Spielmodus waehlen.
@@ -167,15 +186,22 @@ public class PluginCommands
             // -----------------------------------------------------------
             case "name" when parts.Length >= 2:
             {
-                var newName = string.Join(" ", parts[1..]);
+                if (!TrySanitizeName(string.Join(" ", parts[1..]), out var newName))
+                {
+                    await ReplyAsync(e, $"Name muss 1-{MaxPlayerNameLength} druckbare Zeichen enthalten.");
+                    break;
+                }
+
+                if (e.PlayerControl.PlayerInfo is null)
+                {
+                    break;
+                }
 
                 // Innersloth begrenzt Namen clientseitig auf 10 Zeichen und
                 // prueft normalerweise auf Eindeutigkeit. Wir setzen den Namen
                 // serverseitig direkt am PlayerInfo, wodurch diese Limits
-                // umgangen werden (auch doppelte/laengere Namen sind moeglich -
-                // clientseitig kann es je nach Innersloth-Version trotzdem zu
-                // visuellen Abschneide-Effekten kommen, das ist rein UI-seitig).
-                e.PlayerControl.PlayerInfo!.PlayerName = newName;
+                // umgangen werden (auch doppelte Namen sind moeglich).
+                e.PlayerControl.PlayerInfo.PlayerName = newName;
 
                 // Signal an alle Clients broadcasten, damit der neue Name
                 // synchron angezeigt wird. RpcSetNameAsync ist eine Platzhalter-
@@ -193,8 +219,15 @@ public class PluginCommands
             // /sethat <ID> -> Setzt dir jeden beliebigen Hut auf.
             // -----------------------------------------------------------
             case "sethat" when parts.Length == 2 && int.TryParse(parts[1], out var hatId):
-                // Kein serverseitiges Whitelisting der Hut-ID -> es lassen sich
-                // auch Huete setzen, die der Spieler nie freigeschaltet hat.
+                // Kein Besitz-Check (jeder Hut ist erlaubt), aber die ID muss im
+                // gueltigen Bereich liegen - sonst wird eine unbekannte ID an alle
+                // Clients broadcastet und kann sie zum Absturz bringen.
+                if (!IsValidCosmeticId(hatId, CosmeticRandomizer.MaxHatId))
+                {
+                    await ReplyAsync(e, $"Hut-ID muss zwischen 0 und {CosmeticRandomizer.MaxHatId} liegen.");
+                    break;
+                }
+
                 await e.PlayerControl.RpcSetHatAsync(hatId);
                 await ReplyAsync(e, $"Hut ID {hatId} ausgeruestet!");
                 _logger.LogInformation("[Cmd] {Sender} setzt /sethat {HatId}", senderName, hatId);
@@ -204,6 +237,12 @@ public class PluginCommands
             // /setskin <ID> -> Setzt dir jeden beliebigen Skin auf.
             // -----------------------------------------------------------
             case "setskin" when parts.Length == 2 && int.TryParse(parts[1], out var skinId):
+                if (!IsValidCosmeticId(skinId, CosmeticRandomizer.MaxSkinId))
+                {
+                    await ReplyAsync(e, $"Skin-ID muss zwischen 0 und {CosmeticRandomizer.MaxSkinId} liegen.");
+                    break;
+                }
+
                 await e.PlayerControl.RpcSetSkinAsync(skinId);
                 await ReplyAsync(e, $"Skin ID {skinId} ausgeruestet!");
                 _logger.LogInformation("[Cmd] {Sender} setzt /setskin {SkinId}", senderName, skinId);
@@ -213,6 +252,12 @@ public class PluginCommands
             // /setpet <ID> -> Gibt dir jedes beliebige Haustier.
             // -----------------------------------------------------------
             case "setpet" when parts.Length == 2 && int.TryParse(parts[1], out var petId):
+                if (!IsValidCosmeticId(petId, CosmeticRandomizer.MaxPetId))
+                {
+                    await ReplyAsync(e, $"Pet-ID muss zwischen 0 und {CosmeticRandomizer.MaxPetId} liegen.");
+                    break;
+                }
+
                 await e.PlayerControl.RpcSetPetAsync(petId);
                 await ReplyAsync(e, $"Pet ID {petId} ausgeruestet!");
                 _logger.LogInformation("[Cmd] {Sender} setzt /setpet {PetId}", senderName, petId);
@@ -225,6 +270,12 @@ public class PluginCommands
             // Bot weitergibt.
             // -----------------------------------------------------------
             case "setvisor" when parts.Length == 2 && int.TryParse(parts[1], out var visorId):
+                if (!IsValidCosmeticId(visorId, CosmeticRandomizer.MaxVisorId))
+                {
+                    await ReplyAsync(e, $"Visor-ID muss zwischen 0 und {CosmeticRandomizer.MaxVisorId} liegen.");
+                    break;
+                }
+
                 await e.PlayerControl.RpcSetVisorAsync(visorId);
                 await ReplyAsync(e, $"Visor ID {visorId} ausgeruestet!");
                 _logger.LogInformation("[Cmd] {Sender} setzt /setvisor {VisorId}", senderName, visorId);
@@ -237,13 +288,25 @@ public class PluginCommands
     }
 
     /// <summary>
-    /// Prueft, ob der Absender des Chat-Befehls der Host der Lobby ist.
-    /// HINWEIS: Je nach Impostor.Api-Version heisst die Host-Kennung z.B.
-    /// e.Game.HostId, e.Game.Host.Client.Id oder e.ClientPlayer.IsHost.
-    /// Passe den Vergleich ggf. an deine Version an.
+    /// Prueft, ob der Absender des Chat-Befehls der Host der Lobby ist. Verglichen
+    /// wird die Client-ID der Verbindung mit der Host-ID des Spiels: PlayerId ist
+    /// ein per Netcode gesetzter Lobby-Index und kann fehlen, wodurch ein Vergleich
+    /// darauf (null == null) jedem Nicht-Host Host-Rechte geben wuerde.
     /// </summary>
     private static bool IsHost(IPlayerChatEvent e) =>
-        e.PlayerControl.PlayerInfo?.PlayerId == e.Game.Host?.Character?.PlayerInfo?.PlayerId;
+        e.ClientPlayer.Client.Id == e.Game.HostId;
+
+    private static bool IsValidCosmeticId(int id, int maxId) => id >= 0 && id <= maxId;
+
+    /// <summary>
+    /// Erlaubt beliebige (auch doppelte) Namen, verhindert aber Steuerzeichen und
+    /// uebermaessig lange Namen, die per RPC an alle Clients broadcastet werden.
+    /// </summary>
+    private static bool TrySanitizeName(string requested, out string name)
+    {
+        name = new string(requested.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return name.Length > 0 && name.Length <= MaxPlayerNameLength;
+    }
 
     private static string MapModeAlias(string alias) => alias.ToLowerInvariant() switch
     {
@@ -273,7 +336,11 @@ public class PluginCommands
         // Werden keine Zahlen angegeben, wird komplett zufaellig ausgeruestet.
         if (parts.Length >= 3 && parts[1].Equals("add", StringComparison.OrdinalIgnoreCase))
         {
-            var name = parts[2];
+            if (!TrySanitizeName(parts[2], out var name))
+            {
+                await ReplyAsync(e, $"Bot-Name muss 1-{MaxPlayerNameLength} druckbare Zeichen enthalten.");
+                return;
+            }
 
             if (parts.Length == 3)
             {
@@ -297,6 +364,16 @@ public class PluginCommands
                 !int.TryParse(parts[7], out var visorId))
             {
                 await ReplyAsync(e, "Farbe/Hut/Skin/Pet/Visor muessen Zahlen sein.");
+                return;
+            }
+
+            if (colorId > CosmeticRandomizer.MaxColorId ||
+                !IsValidCosmeticId(hatId, CosmeticRandomizer.MaxHatId) ||
+                !IsValidCosmeticId(skinId, CosmeticRandomizer.MaxSkinId) ||
+                !IsValidCosmeticId(petId, CosmeticRandomizer.MaxPetId) ||
+                !IsValidCosmeticId(visorId, CosmeticRandomizer.MaxVisorId))
+            {
+                await ReplyAsync(e, "Mindestens eine Kosmetik-ID liegt ausserhalb des gueltigen Bereichs.");
                 return;
             }
 

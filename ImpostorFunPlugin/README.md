@@ -55,15 +55,30 @@ Konkret betrifft das:
   Host-Level gibt es dafür keine stabile High-Level-API. `UnlockAllHelper`
   und `OutfitHelper.TryGetOutfit`/`ApplyOutfitAsync` sind bewusst als
   Platzhalter gehalten und müssen gegen deine Version verifiziert werden.
-- **Berechtigungsprüfung (`IsHost`)** – ich vergleiche
-  `e.Game.Host?.Character?.PlayerInfo?.PlayerId` mit dem Absender. Manche
-  Impostor.Api-Versionen exponieren stattdessen `e.Game.HostId` oder ein
-  `IsHost`-Flag direkt am `IClientPlayer` – bitte gegen deine Version prüfen,
-  sonst funktioniert die Host-Only-Sperre nicht zuverlässig.
+- **Berechtigungsprüfung (`IsHost`)** – verglichen wird
+  `e.ClientPlayer.Client.Id` mit `e.Game.HostId`. Ein Vergleich über
+  `PlayerInfo?.PlayerId` ist bewusst **nicht** mehr im Code: solange kein
+  `PlayerInfo` gesetzt ist, sind beide Seiten `null` und jeder Spieler gilt als
+  Host. Falls deine Impostor.Api-Version `HostId` anders exponiert, passe nur
+  diese eine Stelle an – aber vergleiche weiterhin Client-IDs.
 - **In-Game-Chat**: Der native Among-Us-Client blendet den Chat-Button während
   einer laufenden Runde clientseitig aus. Serverseitig blockiert dieses Plugin
   nichts – für einen wirklich nutzbaren Chat-Button während des Rundenspiels
   brauchst du zusätzlich einen angepassten Client/Mod.
+
+## Grenzen für Chat-Befehle
+
+Alle per Chat gesetzten Werte werden serverseitig geprüft, damit Spieler den
+Server nicht über Extremwerte oder ungültige IDs stören können:
+
+| Befehl | Grenze |
+| --- | --- |
+| `/roundtime` | 5 – 86400 Sekunden |
+| `/impostor` | 1 – 15 |
+| `/killcd` | 0 – 300 Sekunden, `NaN`/`Infinity` abgelehnt |
+| `/name`, `/bot add <Name>` | 1 – 32 Zeichen, keine Steuerzeichen |
+| `/sethat`, `/setskin`, `/setpet`, `/setvisor`, `/bot add …` | IDs innerhalb `CosmeticRandomizer.Max*` |
+| `/bot add` | max. 15 Bots pro Lobby |
 
 ## Modus wechseln
 

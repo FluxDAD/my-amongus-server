@@ -13,10 +13,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Passe die Version an die tatsaechlich auf deinem Server laufende
-         Impostor.Server-Version an (siehe Impostor GitHub Releases / NuGet). -->
-    <PackageReference Include="Impostor.Api" Version="0.*" />
-    <PackageReference Include="Serilog" Version="3.*" />
+    <!-- Exakt gepinnt: ein Wildcard wie "0.*" zieht bei jedem Restore ungeprueft
+         die neueste passende Version und macht Builds nicht reproduzierbar.
+         ACHTUNG: 0.* loest auf das Stub-Paket 0.0.1 auf - fuer einen echten Build
+         hier die Version deines Servers eintragen (aktuell veroeffentlicht: 1.10.6). -->
+    <PackageReference Include="Impostor.Api" Version="[0.0.1]" />
   </ItemGroup>
 
 </Project>

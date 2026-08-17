@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth;
 
@@ -21,24 +22,18 @@ public enum GameMode
 /// </summary>
 public class GameModeManager
 {
-    private readonly Dictionary<IGame, GameSession> _sessions = new();
+    // Nebenlaeufig: Chat-Befehle und Spiel-Events verschiedener Lobbies laufen
+    // parallel, ein nicht synchronisiertes Dictionary kann dabei korrumpieren.
+    private readonly ConcurrentDictionary<IGame, GameSession> _sessions = new();
 
-    public GameSession GetOrCreateSession(IGame game)
-    {
-        if (!_sessions.TryGetValue(game, out var session))
-        {
-            session = new GameSession(game);
-            _sessions[game] = session;
-        }
-        return session;
-    }
+    public GameSession GetOrCreateSession(IGame game) =>
+        _sessions.GetOrAdd(game, g => new GameSession(g));
 
     public void RemoveSession(IGame game)
     {
-        if (_sessions.TryGetValue(game, out var session))
+        if (_sessions.TryRemove(game, out var session))
         {
             session.Dispose();
-            _sessions.Remove(game);
         }
     }
 }
@@ -62,11 +57,11 @@ public class GameSession : IDisposable
     public const int SnsShapeshiftDurationSeconds = 25;
 
     /// <summary>Wann ist ein Spieler (nach PlayerId) zuletzt aus dem Schacht geworfen worden?</summary>
-    public Dictionary<byte, DateTime> VentCooldownUntil { get; } = new();
+    public ConcurrentDictionary<byte, DateTime> VentCooldownUntil { get; } = new();
 
     /// <summary>Wann ist ein Spieler (nach PlayerId) in den Schacht eingestiegen?</summary>
-    public Dictionary<byte, DateTime> VentEnteredAt { get; } = new();
-    public Dictionary<byte, CancellationTokenSource> VentKickTimers { get; } = new();
+    public ConcurrentDictionary<byte, DateTime> VentEnteredAt { get; } = new();
+    public ConcurrentDictionary<byte, CancellationTokenSource> VentKickTimers { get; } = new();
 
     // --- MODUS 2: Hot Potato ---------------------------------------------
     public byte? PotatoHolderPlayerId { get; set; }

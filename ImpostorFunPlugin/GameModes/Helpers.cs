@@ -30,10 +30,18 @@ public static class ShapeshiftHelper
 {
     public static async Task ForceRevertAfterAsync(IPlayerControl playerControl, int seconds)
     {
-        await Task.Delay(TimeSpan.FromSeconds(seconds));
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(seconds));
 
-        // BEISPIEL (anzupassen an deine Impostor.Api-Version):
-        // await playerControl.RpcShapeshiftAsync(playerControl, shouldAnimate: true, revert: true);
+            // BEISPIEL (anzupassen an deine Impostor.Api-Version):
+            // await playerControl.RpcShapeshiftAsync(playerControl, shouldAnimate: true, revert: true);
+        }
+        catch (Exception)
+        {
+            // Fire-and-forget: der Spieler kann die Lobby zwischenzeitlich verlassen
+            // haben. Ohne Fang bleibt die Exception unbeobachtet.
+        }
     }
 }
 

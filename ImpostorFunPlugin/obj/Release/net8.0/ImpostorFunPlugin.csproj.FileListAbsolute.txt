@@ -1,0 +1,5 @@
+/home/ubuntu/repos/my-amongus-server/ImpostorFunPlugin/obj/Release/net8.0/ImpostorFunPlugin.csproj.AssemblyReference.cache
+/home/ubuntu/repos/my-amongus-server/ImpostorFunPlugin/obj/Release/net8.0/ImpostorFunPlugin.GeneratedMSBuildEditorConfig.editorconfig
+/home/ubuntu/repos/my-amongus-server/ImpostorFunPlugin/obj/Release/net8.0/ImpostorFunPlugin.AssemblyInfoInputs.cache
+/home/ubuntu/repos/my-amongus-server/ImpostorFunPlugin/obj/Release/net8.0/ImpostorFunPlugin.AssemblyInfo.cs
+/home/ubuntu/repos/my-amongus-server/ImpostorFunPlugin/obj/Release/net8.0/ImpostorFunPlugin.csproj.CoreCompileInputs.cache

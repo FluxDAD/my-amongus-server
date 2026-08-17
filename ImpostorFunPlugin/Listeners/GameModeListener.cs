@@ -3,6 +3,7 @@ using Impostor.Api.Events.Player;
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth;
 using ImpostorFunPlugin.GameModes;
+using ImpostorFunPlugin.Services;
 using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.Listeners;
@@ -22,11 +23,25 @@ namespace ImpostorFunPlugin.Listeners;
 public class GameModeListener
 {
     private readonly ILogger _logger;
+    private readonly BotManager _botManager;
     public static readonly GameModeManager Manager = new();
 
-    public GameModeListener(ILogger logger)
+    public GameModeListener(ILogger logger, BotManager botManager)
     {
         _logger = logger;
+        _botManager = botManager;
+    }
+
+    /// <summary>
+    /// Gibt Session- und Bot-Zustand einer beendeten Lobby frei. Ohne dieses
+    /// Aufraeumen halten die statischen Dictionaries jede jemals gestartete
+    /// Lobby (inkl. Timern und IGame-Referenzen) bis zum Server-Neustart.
+    /// </summary>
+    [EventListener]
+    public void OnGameDestroyed(IGameDestroyedEvent e)
+    {
+        Manager.RemoveSession(e.Game);
+        _botManager.RemoveGame(e.Game);
     }
 
     // =====================================================================
@@ -144,7 +159,7 @@ public class GameModeListener
         session.VentEnteredAt[playerId] = DateTime.UtcNow;
 
         // Bestehenden Kick-Timer fuer diesen Spieler abbrechen und neu starten.
-        if (session.VentKickTimers.TryGetValue(playerId, out var oldCts))
+        if (session.VentKickTimers.TryRemove(playerId, out var oldCts))
         {
             oldCts.Cancel();
         }
@@ -167,10 +182,9 @@ public class GameModeListener
 
         var playerId = e.PlayerControl.PlayerInfo!.PlayerId;
 
-        if (session.VentKickTimers.TryGetValue(playerId, out var cts))
+        if (session.VentKickTimers.TryRemove(playerId, out var cts))
         {
             cts.Cancel();
-            session.VentKickTimers.Remove(playerId);
         }
 
         session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
@@ -214,7 +228,7 @@ public class GameModeListener
 
             var playerId = playerControl.PlayerInfo!.PlayerId;
             session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
-            session.VentKickTimers.Remove(playerId);
+            session.VentKickTimers.TryRemove(playerId, out _);
 
             _logger.LogInformation(
                 "[SNS] {Player} wurde nach {Sekunden}s aus dem Schacht geworfen (10s Cooldown).",
@@ -255,7 +269,15 @@ public class GameModeListener
             return;
         }
 
-        HotPotato.OnTouch(e.Game, session, e.ClientPlayer.Character, e.PlayerControl, _logger);
+        // Character/PlayerInfo stammen aus Netcode-Daten des Clients und koennen
+        // fehlen - ohne Pruefung wirft der Handler dann eine NullReferenceException.
+        var killer = e.ClientPlayer.Character;
+        if (killer?.PlayerInfo is null || e.PlayerControl?.PlayerInfo is null)
+        {
+            return;
+        }
+
+        HotPotato.OnTouch(e.Game, session, killer, e.PlayerControl, _logger);
     }
 
     // =====================================================================
@@ -271,7 +293,13 @@ public class GameModeListener
             return;
         }
 
-        Infection.OnTouch(session, e.ClientPlayer.Character, e.PlayerControl, _logger);
+        var toucher = e.ClientPlayer.Character;
+        if (toucher?.PlayerInfo is null || e.PlayerControl?.PlayerInfo is null)
+        {
+            return;
+        }
+
+        Infection.OnTouch(session, toucher, e.PlayerControl, _logger);
         // Verhindert, dass die Beruehrung als "echter" Kill gewertet wird
         // (Opfer soll infiziert werden, nicht sterben/Leiche hinterlassen).
         e.IsCancelled = true;

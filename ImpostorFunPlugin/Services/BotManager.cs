@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth.Customization;
 using ImpostorFunPlugin.GameModes;
@@ -27,8 +28,11 @@ namespace ImpostorFunPlugin.Services;
 /// </summary>
 public class BotManager
 {
+    /// <summary>Obergrenze pro Lobby, damit /bot add den Server-Speicher nicht unbegrenzt fuellen kann.</summary>
+    public const int MaxBotsPerGame = 15;
+
     private readonly ILogger<BotManager> _logger;
-    private readonly Dictionary<IGame, List<FakePlayer>> _bots = new();
+    private readonly ConcurrentDictionary<IGame, List<FakePlayer>> _bots = new();
 
     public BotManager(ILogger<BotManager> logger)
     {
@@ -40,10 +44,19 @@ public class BotManager
         try
         {
             var bots = GetBotList(game);
-            if (bots.Any(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            lock (bots)
             {
-                _logger.LogWarning("[Bot] Ein Bot namens '{Name}' existiert bereits.", name);
-                return false;
+                if (bots.Count >= MaxBotsPerGame)
+                {
+                    _logger.LogWarning("[Bot] Limit von {Max} Bots pro Lobby erreicht.", MaxBotsPerGame);
+                    return false;
+                }
+
+                if (bots.Any(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _logger.LogWarning("[Bot] Ein Bot namens '{Name}' existiert bereits.", name);
+                    return false;
+                }
             }
 
             var fakePlayer = new FakePlayer
@@ -68,7 +81,11 @@ public class BotManager
             // await playerControl.RpcSetVisorAsync(visorId);
             // fakePlayer.PlayerControl = playerControl;
 
-            bots.Add(fakePlayer);
+            lock (bots)
+            {
+                bots.Add(fakePlayer);
+            }
+
             _logger.LogInformation(
                 "[Bot] '{Name}' hinzugefuegt (Farbe {Color}, Hut {Hat}, Skin {Skin}, Pet {Pet}, Visor {Visor}).",
                 name, colorId, hatId, skinId, petId, visorId);
@@ -102,7 +119,12 @@ public class BotManager
     public async Task<bool> RemoveBotAsync(IGame game, string name)
     {
         var bots = GetBotList(game);
-        var bot = bots.FirstOrDefault(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        FakePlayer? bot;
+        lock (bots)
+        {
+            bot = bots.FirstOrDefault(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        }
+
         if (bot is null)
         {
             return false;
@@ -114,7 +136,11 @@ public class BotManager
         //     await game.DespawnFakePlayerAsync(bot.PlayerControl);
         // }
 
-        bots.Remove(bot);
+        lock (bots)
+        {
+            bots.Remove(bot);
+        }
+
         _logger.LogInformation("[Bot] '{Name}' entfernt.", name);
         await Task.CompletedTask;
         return true;
@@ -123,15 +149,25 @@ public class BotManager
     public async Task<int> ClearBotsAsync(IGame game)
     {
         var bots = GetBotList(game);
-        var count = bots.Count;
+        List<FakePlayer> snapshot;
+        lock (bots)
+        {
+            snapshot = bots.ToList();
+        }
 
-        foreach (var bot in bots.ToList())
+        foreach (var bot in snapshot)
         {
             await RemoveBotAsync(game, bot.Name);
         }
 
-        return count;
+        return snapshot.Count;
     }
+
+    /// <summary>
+    /// Gibt den Bot-Zustand einer beendeten Lobby frei. Ohne diesen Aufruf
+    /// wachsen Bot-Liste und IGame-Referenzen ueber die Server-Laufzeit unbegrenzt.
+    /// </summary>
+    public void RemoveGame(IGame game) => _bots.TryRemove(game, out _);
 
     /// <summary>
     /// /bot copy <BotName> <SpielerName> -> liest das aktuelle Outfit eines
@@ -140,7 +176,12 @@ public class BotManager
     public async Task<bool> CopyOutfitToBotAsync(IGame game, string botName, IPlayerControl sourcePlayer)
     {
         var bots = GetBotList(game);
-        var bot = bots.FirstOrDefault(b => b.Name.Equals(botName, StringComparison.OrdinalIgnoreCase));
+        FakePlayer? bot;
+        lock (bots)
+        {
+            bot = bots.FirstOrDefault(b => b.Name.Equals(botName, StringComparison.OrdinalIgnoreCase));
+        }
+
         if (bot is null)
         {
             return false;
@@ -168,15 +209,7 @@ public class BotManager
         return true;
     }
 
-    private List<FakePlayer> GetBotList(IGame game)
-    {
-        if (!_bots.TryGetValue(game, out var list))
-        {
-            list = new List<FakePlayer>();
-            _bots[game] = list;
-        }
-        return list;
-    }
+    private List<FakePlayer> GetBotList(IGame game) => _bots.GetOrAdd(game, _ => new List<FakePlayer>());
 }
 
 /// <summary>Repraesentiert einen Fake-Spieler samt vollstaendig einstellbarer Kosmetik.</summary>

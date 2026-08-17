@@ -58,7 +58,7 @@ public class Plugin : PluginBase
         // - Spielmodi SNS / Hot Potato / Infection + Roundtime/Impostor-Anzahl/Killcd (Punkt 2-5)
         // - Chat-Befehle inkl. Bot-Verwaltung (Punkt 5-6)
         _pluginRegistration.RegisterEventListener(new ChatAndReportListener(_logger));
-        _pluginRegistration.RegisterEventListener(new GameModeListener(_logger));
+        _pluginRegistration.RegisterEventListener(new GameModeListener(_logger, _botManager));
         _pluginRegistration.RegisterEventListener(new PluginCommands(_logger, _botManager));
 
         _logger.LogInformation("[ImpostorFunPlugin] Erfolgreich aktiviert.");
