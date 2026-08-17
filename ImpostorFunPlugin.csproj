@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ImpostorFunPlugin</RootNamespace>
+    <AssemblyName>ImpostorFunPlugin</AssemblyName>
+
+    <!-- Plugins werden von Impostor.Server nicht "installiert", sondern als DLL
+         inkl. Abhaengigkeiten in den plugins/-Ordner des Servers kopiert. -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Passe die Version an die tatsaechlich auf deinem Server laufende
+         Impostor.Server-Version an (siehe Impostor GitHub Releases / NuGet). -->
+    <PackageReference Include="Impostor.Api" Version="0.*" />
+    <PackageReference Include="Serilog" Version="3.*" />
+  </ItemGroup>
+
+</Project>
