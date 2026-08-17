@@ -5,6 +5,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.Loader;
 using Impostor.Api.Config;
+using Impostor.Api.Events;
 using Impostor.Api.Events.Managers;
 using Impostor.Api.Games;
 using Impostor.Api.Games.Managers;
@@ -13,9 +14,11 @@ using Impostor.Api.Net.Manager;
 using Impostor.Api.Plugins;
 using Impostor.Api.Utils;
 using Impostor.Hazel.Extensions;
+using Impostor.Server.Commands;
 using Impostor.Server.Events;
 using Impostor.Server.Http;
 using Impostor.Server.Net;
+using Impostor.Server.Net.Bots;
 using Impostor.Server.Net.Custom;
 using Impostor.Server.Net.Factories;
 using Impostor.Server.Net.Manager;
@@ -108,6 +111,7 @@ namespace Impostor.Server
                     services.Configure<ServerConfig>(host.Configuration.GetSection(ServerConfig.Section));
                     services.Configure<TimeoutConfig>(host.Configuration.GetSection(TimeoutConfig.Section));
                     services.Configure<HttpServerConfig>(host.Configuration.GetSection(HttpServerConfig.Section));
+                    services.Configure<MemeServerConfig>(host.Configuration.GetSection(MemeServerConfig.Section));
 
                     services.AddSingleton<ICompatibilityManager, CompatibilityManager>();
                     services.AddSingleton<ClientManager>();
@@ -145,6 +149,9 @@ namespace Impostor.Server
                     services.AddSingleton<IEventManager, EventManager>();
                     services.AddSingleton<Matchmaker>();
                     services.AddHostedService<MatchmakerService>();
+
+                    services.AddSingleton<BotManager>();
+                    services.AddSingleton<IEventListener, ChatCommandListener>();
                 })
                 .UseSerilog((context, loggerConfiguration) =>
                 {

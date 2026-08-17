@@ -137,6 +137,16 @@ namespace Impostor.Server.Net.Manager
             await _eventManager.CallAsync(new ClientConnectedEvent(connection, client));
         }
 
+        /// <summary>
+        /// Registers a server side bot, which has no connection to authenticate or validate.
+        /// </summary>
+        /// <param name="client">The bot to register.</param>
+        public void RegisterBot(ClientBase client)
+        {
+            client.Id = NextId();
+            _clients.TryAdd(client.Id, client);
+        }
+
         public void Remove(IClient client)
         {
             _logger.LogTrace("Client disconnected.");
