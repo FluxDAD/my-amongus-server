@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Text;
 using Impostor.Api.Config;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 
@@ -54,9 +55,22 @@ public sealed class ConnectorController : ControllerBase
 
     private ConnectorTarget GetTarget()
     {
+        var forwardedHost = Request.Headers["X-Forwarded-Host"].FirstOrDefault();
+        var host = forwardedHost is { Length: > 0 }
+            ? HostString.FromUriComponent(forwardedHost).Host
+            : Request.Host.Host;
+
         var scheme = Request.Headers["X-Forwarded-Proto"].FirstOrDefault() ?? Request.Scheme;
-        var host = Request.Host.Host;
-        var port = Request.Host.Port ?? (scheme == "https" ? 443 : 80);
+
+        var port = int.TryParse(Request.Headers["X-Forwarded-Port"].FirstOrDefault(), out var forwardedPort)
+            ? forwardedPort
+            : Request.Host.Port ?? (scheme == "https" ? 443 : 80);
+
+        // Some reverse proxies terminate TLS but still advertise http, the port is more reliable.
+        if (port == 443)
+        {
+            scheme = "https";
+        }
 
         return new ConnectorTarget(_memeConfig.RegionName, scheme, host, port);
     }
