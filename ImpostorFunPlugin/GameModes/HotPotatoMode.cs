@@ -1,5 +1,6 @@
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth.Customization;
+using ImpostorFunPlugin.Common;
 using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.GameModes;
@@ -17,24 +18,15 @@ namespace ImpostorFunPlugin.GameModes;
 /// </summary>
 public static class HotPotato
 {
-    private static readonly Random Rng = new();
-
     public static void AssignRandomHolder(IGame game, GameSession session, ILogger logger)
     {
-        var players = game.Players
-            .Where(p => p.Character is { PlayerInfo.IsDead: false })
-            .ToList();
-
-        if (players.Count == 0)
+        var chosen = PlayerLookup.PickRandomAlive(game);
+        if (chosen is null)
         {
             return;
         }
 
-        var chosen = players[Rng.Next(players.Count)];
-        session.PotatoHolderPlayerId = chosen.Character!.PlayerInfo!.PlayerId;
-
-        BroadcastPotatoStatus(game, chosen.Character.PlayerInfo.PlayerName, logger);
-        StartTimer(game, session, logger);
+        PassPotatoTo(game, session, chosen, logger);
     }
 
     /// <summary>
@@ -57,60 +49,46 @@ public static class HotPotato
             return;
         }
 
-        session.PotatoTimer?.Cancel();
+        PassPotatoTo(game, session, victim, logger);
+    }
 
-        var victimId = victim.PlayerInfo!.PlayerId;
-        session.PotatoHolderPlayerId = victimId;
+    private static void PassPotatoTo(IGame game, GameSession session, IPlayerControl holder, ILogger logger)
+    {
+        session.PotatoHolderPlayerId = holder.PlayerInfo!.PlayerId;
 
-        BroadcastPotatoStatus(game, victim.PlayerInfo.PlayerName, logger);
+        logger.LogInformation("[HotPotato] {Player} traegt jetzt die Kartoffel!", holder.PlayerInfo.PlayerName);
+        // Optional: Chat-Broadcast an alle Spieler, z.B.
+        // ChatHelper.BroadcastAsync(game, $"🥔 {holder.PlayerInfo.PlayerName} hat die Kartoffel!");
+
         StartTimer(game, session, logger);
     }
 
     private static void StartTimer(IGame game, GameSession session, ILogger logger)
     {
-        session.PotatoTimer = new CancellationTokenSource();
-        var token = session.PotatoTimer.Token;
-        var timeout = session.PotatoTimeoutSeconds;
+        var token = session.RestartPotatoTimer();
 
-        _ = RunAsync();
-
-        async Task RunAsync()
+        DelayedAction.RunAfter(session.PotatoTimeoutSeconds, token, async () =>
         {
-            try
+            if (session.PotatoHolderPlayerId is not { } holderId)
             {
-                await Task.Delay(TimeSpan.FromSeconds(timeout), token);
-                if (token.IsCancellationRequested || session.PotatoHolderPlayerId is not { } holderId)
-                {
-                    return;
-                }
-
-                var holder = game.Players.FirstOrDefault(p => p.Character?.PlayerInfo?.PlayerId == holderId);
-                if (holder?.Character is null)
-                {
-                    return;
-                }
-
-                logger.LogInformation(
-                    "[HotPotato] Timer abgelaufen - {Player} stirbt.",
-                    holder.Character.PlayerInfo?.PlayerName);
-
-                // Der Kartoffel-Traeger stirbt wirklich, wenn der Timer ablaeuft.
-                await GameEndHelper.KillPlayerAsync(holder.Character);
-
-                // Naechste Runde: neuen zufaelligen Traeger unter den Ueberlebenden waehlen.
-                AssignRandomHolder(game, session, logger);
+                return;
             }
-            catch (TaskCanceledException)
+
+            var holder = PlayerLookup.FindByPlayerId(game, holderId);
+            if (holder is null)
             {
-                // Kartoffel wurde vorher weitergegeben -> kein Tod.
+                return;
             }
-        }
-    }
 
-    private static void BroadcastPotatoStatus(IGame game, string? holderName, ILogger logger)
-    {
-        logger.LogInformation("[HotPotato] {Player} traegt jetzt die Kartoffel!", holderName);
-        // Optional: Chat-Broadcast an alle Spieler, z.B.
-        // GameEndHelper.BroadcastMessage(game, $"🥔 {holderName} hat die Kartoffel!");
+            logger.LogInformation(
+                "[HotPotato] Timer abgelaufen - {Player} stirbt.",
+                holder.PlayerInfo?.PlayerName);
+
+            // Der Kartoffel-Traeger stirbt wirklich, wenn der Timer ablaeuft.
+            await GameEndHelper.KillPlayerAsync(holder);
+
+            // Naechste Runde: neuen zufaelligen Traeger unter den Ueberlebenden waehlen.
+            AssignRandomHolder(game, session, logger);
+        });
     }
 }

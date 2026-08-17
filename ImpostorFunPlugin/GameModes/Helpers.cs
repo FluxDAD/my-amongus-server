@@ -90,70 +90,6 @@ public static class UnlockAllHelper
 }
 
 /// <summary>
-/// Momentaufnahme eines Outfits (Farbe, Hut, Skin, Pet, Visor), die per
-/// /copy von einem Spieler ausgelesen und auf einen anderen Spieler oder
-/// einen Bot uebertragen werden kann.
-/// </summary>
-public record OutfitSnapshot(byte ColorId, int HatId, int SkinId, int PetId, int VisorId);
-
-/// <summary>
-/// Liest und setzt Outfits. Die genauen Feldnamen an IPlayerInfo/
-/// IPlayerControl haengen stark von der Impostor.Api-Version ab - siehe
-/// Kommentare im Rumpf.
-/// </summary>
-public static class OutfitHelper
-{
-    public static OutfitSnapshot? TryGetOutfit(IPlayerControl playerControl)
-    {
-        // BEISPIEL (anzupassen an deine Impostor.Api-Version):
-        // Aktuelle Kosmetik liegt meist in einem verschachtelten
-        // "CurrentOutfit"/"DefaultOutfit"-Objekt an PlayerInfo, z.B.:
-        //
-        // var outfit = playerControl.PlayerInfo?.DefaultOutfit;
-        // if (outfit is null) return null;
-        // return new OutfitSnapshot(outfit.ColorId, outfit.HatId, outfit.SkinId, outfit.PetId, outfit.VisorId);
-        //
-        // Passe Objekt- und Feldnamen an deine Version an.
-        return null;
-    }
-
-    public static Task ApplyOutfitAsync(IPlayerControl target, OutfitSnapshot outfit)
-    {
-        // BEISPIEL (anzupassen an deine Impostor.Api-Version):
-        // await target.RpcSetColorAsync(outfit.ColorId);
-        // await target.RpcSetHatAsync(outfit.HatId);
-        // await target.RpcSetSkinAsync(outfit.SkinId);
-        // await target.RpcSetPetAsync(outfit.PetId);
-        // await target.RpcSetVisorAsync(outfit.VisorId);
-        return Task.CompletedTask;
-    }
-}
-
-/// <summary>
-/// Erzeugt zufaellige, plausible Kosmetik-IDs fuer /bot add ohne
-/// angegebene Werte. Die Obergrenzen sind ungefaehre Platzhalter fuer den
-/// Stand "Innersloth 2024/2025" - passe sie an die tatsaechliche Anzahl
-/// verfuegbarer Huete/Skins/Pets/Visoren deiner Client-Version an, sonst
-/// koennen ungueltige (zu hohe) IDs vom Client ignoriert werden.
-/// </summary>
-public static class CosmeticRandomizer
-{
-    private static readonly Random Rng = new();
-
-    public const byte MaxColorId = 17;
-    public const int MaxHatId = 110;
-    public const int MaxSkinId = 30;
-    public const int MaxPetId = 20;
-    public const int MaxVisorId = 20;
-
-    public static byte RandomColor() => (byte)Rng.Next(0, MaxColorId + 1);
-    public static int RandomHat() => Rng.Next(0, MaxHatId + 1);
-    public static int RandomSkin() => Rng.Next(0, MaxSkinId + 1);
-    public static int RandomPet() => Rng.Next(0, MaxPetId + 1);
-    public static int RandomVisor() => Rng.Next(0, MaxVisorId + 1);
-}
-
-/// <summary>
 /// Kapselt Spielende- und Kill-Operationen, die von mehreren Modi
 /// (Roundtime, Hot Potato) benoetigt werden.
 /// </summary>
@@ -171,16 +107,6 @@ public static class GameEndHelper
     {
         // BEISPIEL (anzupassen an deine Impostor.Api-Version):
         // await playerControl.RpcMurderPlayerAsync(playerControl);
-        return Task.CompletedTask;
-    }
-
-    public static Task BroadcastMessageAsync(IGame game, string message)
-    {
-        // BEISPIEL: Systemnachricht an alle Spieler im Chat senden.
-        // foreach (var player in game.Players)
-        // {
-        //     await player.Character?.SendChatToPlayerAsync(message);
-        // }
         return Task.CompletedTask;
     }
 }

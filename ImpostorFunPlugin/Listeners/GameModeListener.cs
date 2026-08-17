@@ -2,6 +2,8 @@ using Impostor.Api.Events;
 using Impostor.Api.Events.Player;
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth;
+using Impostor.Api.Innersloth.Customization;
+using ImpostorFunPlugin.Common;
 using ImpostorFunPlugin.GameModes;
 using Microsoft.Extensions.Logging;
 
@@ -60,18 +62,19 @@ public class GameModeListener
     [EventListener]
     public async Task OnPlayerJoinedGame(IPlayerJoinedGameEvent e)
     {
-        if (e.ClientPlayer.Character is not null)
+        if (e.ClientPlayer.Character is not { } character)
         {
-            await UnlockAllHelper.ApplyAsync(e.ClientPlayer.Character);
+            return;
         }
 
-        var isHost = e.ClientPlayer.Client.Id == e.Game.HostId;
-        if (isHost && e.ClientPlayer.Character is not null)
+        await UnlockAllHelper.ApplyAsync(character);
+
+        if (e.ClientPlayer.Client.Id == e.Game.HostId)
         {
-            await HostLevelHelper.ApplyAsync(e.ClientPlayer.Character);
+            await HostLevelHelper.ApplyAsync(character);
             _logger.LogInformation(
                 "[HostLevel] Host-Level fuer {Player} auf {Level} gesetzt.",
-                e.ClientPlayer.Character.PlayerInfo?.PlayerName,
+                character.PlayerInfo?.PlayerName,
                 HostLevelHelper.DesiredHostLevel);
         }
     }
@@ -84,11 +87,11 @@ public class GameModeListener
         // Punkt 5: /roundtime -> Rundenzeit-Timer starten. Nach Ablauf gewinnt die Crew.
         if (session.RoundTimeSeconds is { } seconds)
         {
-            session.RoundTimer?.Cancel();
-            session.RoundTimer = new CancellationTokenSource();
-            var token = session.RoundTimer.Token;
-
-            _ = RunRoundTimerAsync(e.Game, seconds, token);
+            DelayedAction.RunAfter(seconds, session.RestartRoundTimer(), () =>
+            {
+                _logger.LogInformation("[Roundtime] Zeit abgelaufen - Crew gewinnt.");
+                return GameEndHelper.EndGameAsync(e.Game, crewWins: true);
+            });
         }
 
         // MODUS 2: Hot Potato -> zufaelligen Spieler mit der Kartoffel starten.
@@ -104,28 +107,6 @@ public class GameModeListener
         }
     }
 
-    private async Task RunRoundTimerAsync(IGame game, int seconds, CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(seconds), token);
-            if (token.IsCancellationRequested)
-            {
-                return;
-            }
-
-            _logger.LogInformation("[Roundtime] Zeit abgelaufen - Crew gewinnt.");
-            // GameHelper.EndGameCrewWin(game); // Passe an die tatsaechliche
-            // Impostor.Api-Methode zum erzwungenen Spielende an, z.B.
-            // game.GameNet.GameData... oder eine eigene RPC-Broadcast-Loesung.
-            await GameEndHelper.EndGameAsync(game, crewWins: true);
-        }
-        catch (TaskCanceledException)
-        {
-            // Runde wurde vorher regulaer beendet -> nichts zu tun.
-        }
-    }
-
     // =====================================================================
     // MODUS 1: CLASSIC SNS
     // =====================================================================
@@ -134,8 +115,7 @@ public class GameModeListener
     [EventListener]
     public void OnPlayerVentEnter(IPlayerVentEnterEvent e)
     {
-        var session = Manager.GetOrCreateSession(e.Game);
-        if (session.Mode != GameMode.ClassicSns)
+        if (!Manager.TryGetSession(e.Game, GameMode.ClassicSns, out var session))
         {
             return;
         }
@@ -144,44 +124,44 @@ public class GameModeListener
         session.VentEnteredAt[playerId] = DateTime.UtcNow;
 
         // Bestehenden Kick-Timer fuer diesen Spieler abbrechen und neu starten.
-        if (session.VentKickTimers.TryGetValue(playerId, out var oldCts))
+        var token = session.RestartVentKickTimer(playerId);
+        var playerControl = e.PlayerControl;
+
+        DelayedAction.RunAfter(GameSession.SnsVentMaxSeconds, token, async () =>
         {
-            oldCts.Cancel();
-        }
+            // Spieler zwangsweise aus dem Schacht werfen.
+            // Die exakte API-Methode heisst je nach Version z.B.
+            // playerControl.ExitVent(ventId) oder wird ueber ein RPC broadcastet.
+            await VentHelper.ForceExitVentAsync(playerControl);
 
-        var cts = new CancellationTokenSource();
-        session.VentKickTimers[playerId] = cts;
+            StartVentCooldown(session, playerId);
+            session.CancelVentKickTimer(playerId);
 
-        _ = KickFromVentAfterDelayAsync(e.Game, e.PlayerControl, session, cts.Token);
+            _logger.LogInformation(
+                "[SNS] {Player} wurde nach {Sekunden}s aus dem Schacht geworfen (10s Cooldown).",
+                playerControl.PlayerInfo?.PlayerName, GameSession.SnsVentMaxSeconds);
+        });
     }
 
     /// <summary>Verlaesst der Spieler den Schacht von selbst, Cooldown setzen und Timer stoppen.</summary>
     [EventListener]
     public void OnPlayerVentExit(IPlayerVentExitEvent e)
     {
-        var session = Manager.GetOrCreateSession(e.Game);
-        if (session.Mode != GameMode.ClassicSns)
+        if (!Manager.TryGetSession(e.Game, GameMode.ClassicSns, out var session))
         {
             return;
         }
 
         var playerId = e.PlayerControl.PlayerInfo!.PlayerId;
-
-        if (session.VentKickTimers.TryGetValue(playerId, out var cts))
-        {
-            cts.Cancel();
-            session.VentKickTimers.Remove(playerId);
-        }
-
-        session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
+        session.CancelVentKickTimer(playerId);
+        StartVentCooldown(session, playerId);
     }
 
     /// <summary>Verhindert erneutes Vent-Betreten waehrend der 10-Sekunden-Abklingzeit.</summary>
     [EventListener]
     public void OnPlayerVentEnterAttempt(IPlayerVentEnterEvent e)
     {
-        var session = Manager.GetOrCreateSession(e.Game);
-        if (session.Mode != GameMode.ClassicSns)
+        if (!Manager.TryGetSession(e.Game, GameMode.ClassicSns, out var session))
         {
             return;
         }
@@ -193,45 +173,14 @@ public class GameModeListener
         }
     }
 
-    private async Task KickFromVentAfterDelayAsync(
-        IGame game,
-        Impostor.Api.Innersloth.Customization.IPlayerControl playerControl,
-        GameSession session,
-        CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(GameSession.SnsVentMaxSeconds), token);
-            if (token.IsCancellationRequested)
-            {
-                return;
-            }
-
-            // Spieler zwangsweise aus dem Schacht werfen.
-            // Die exakte API-Methode heisst je nach Version z.B.
-            // playerControl.ExitVent(ventId) oder wird ueber ein RPC broadcastet.
-            await VentHelper.ForceExitVentAsync(playerControl);
-
-            var playerId = playerControl.PlayerInfo!.PlayerId;
-            session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
-            session.VentKickTimers.Remove(playerId);
-
-            _logger.LogInformation(
-                "[SNS] {Player} wurde nach {Sekunden}s aus dem Schacht geworfen (10s Cooldown).",
-                playerControl.PlayerInfo?.PlayerName, GameSession.SnsVentMaxSeconds);
-        }
-        catch (TaskCanceledException)
-        {
-            // Spieler ist regulaer ausgestiegen, bevor die Zeit ablief.
-        }
-    }
+    private static void StartVentCooldown(GameSession session, byte playerId) =>
+        session.VentCooldownUntil[playerId] = DateTime.UtcNow.AddSeconds(GameSession.SnsVentCooldownSeconds);
 
     /// <summary>Erzwingt eine feste Verwandlungsdauer von 25 Sekunden fuer den Shapeshifter.</summary>
     [EventListener]
     public void OnPlayerShapeshift(IPlayerShapeshiftEvent e)
     {
-        var session = Manager.GetOrCreateSession(e.Game);
-        if (session.Mode != GameMode.ClassicSns)
+        if (!Manager.TryGetSession(e.Game, GameMode.ClassicSns, out _))
         {
             return;
         }
@@ -249,8 +198,7 @@ public class GameModeListener
     [EventListener]
     public void OnPlayerMurderHotPotato(IPlayerMurderEvent e)
     {
-        var session = Manager.GetOrCreateSession(e.Game);
-        if (session.Mode != GameMode.HotPotato)
+        if (!Manager.TryGetSession(e.Game, GameMode.HotPotato, out var session))
         {
             return;
         }
@@ -265,8 +213,7 @@ public class GameModeListener
     [EventListener]
     public void OnPlayerMurderInfection(IPlayerMurderEvent e)
     {
-        var session = Manager.GetOrCreateSession(e.Game);
-        if (session.Mode != GameMode.Infection)
+        if (!Manager.TryGetSession(e.Game, GameMode.Infection, out var session))
         {
             return;
         }

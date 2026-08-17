@@ -1,5 +1,6 @@
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth;
+using ImpostorFunPlugin.Common;
 
 namespace ImpostorFunPlugin.GameModes;
 
@@ -23,14 +24,18 @@ public class GameModeManager
 {
     private readonly Dictionary<IGame, GameSession> _sessions = new();
 
-    public GameSession GetOrCreateSession(IGame game)
+    public GameSession GetOrCreateSession(IGame game) =>
+        _sessions.GetOrAdd(game, g => new GameSession(g));
+
+    /// <summary>
+    /// Liefert die Session nur, wenn fuer das Spiel gerade der erwartete Modus
+    /// aktiv ist. Spart in jedem Event-Listener das Muster
+    /// "Session holen + Modus pruefen + return".
+    /// </summary>
+    public bool TryGetSession(IGame game, GameMode mode, out GameSession session)
     {
-        if (!_sessions.TryGetValue(game, out var session))
-        {
-            session = new GameSession(game);
-            _sessions[game] = session;
-        }
-        return session;
+        session = GetOrCreateSession(game);
+        return session.Mode == mode;
     }
 
     public void RemoveSession(IGame game)
@@ -66,32 +71,50 @@ public class GameSession : IDisposable
 
     /// <summary>Wann ist ein Spieler (nach PlayerId) in den Schacht eingestiegen?</summary>
     public Dictionary<byte, DateTime> VentEnteredAt { get; } = new();
-    public Dictionary<byte, CancellationTokenSource> VentKickTimers { get; } = new();
 
     // --- MODUS 2: Hot Potato ---------------------------------------------
     public byte? PotatoHolderPlayerId { get; set; }
-    public CancellationTokenSource? PotatoTimer { get; set; }
     public int PotatoTimeoutSeconds { get; set; } = 20;
 
     // --- MODUS 3: Infection -----------------------------------------------
     public HashSet<byte> InfectedPlayerIds { get; } = new();
 
-    // --- Rundenzeit-Timer (Punkt 5, /roundtime) ---------------------------
-    public CancellationTokenSource? RoundTimer { get; set; }
+    // --- Abbrechbare Timer (Rundenzeit, Kartoffel, Vent-Zeitlimit) --------
+    private readonly Dictionary<byte, CancellationTokenSource> _ventKickTimers = new();
+    private CancellationTokenSource? _roundTimer;
+    private CancellationTokenSource? _potatoTimer;
 
     public GameSession(IGame game)
     {
         Game = game;
     }
 
+    /// <summary>Startet den /roundtime-Timer neu und liefert dessen Token.</summary>
+    public CancellationToken RestartRoundTimer() => DelayedAction.Restart(ref _roundTimer);
+
+    /// <summary>Startet den Hot-Potato-Timer neu und liefert dessen Token.</summary>
+    public CancellationToken RestartPotatoTimer() => DelayedAction.Restart(ref _potatoTimer);
+
+    /// <summary>Startet das Vent-Zeitlimit eines Spielers neu und liefert dessen Token.</summary>
+    public CancellationToken RestartVentKickTimer(byte playerId) =>
+        DelayedAction.Restart(_ventKickTimers, playerId);
+
+    public void CancelVentKickTimer(byte playerId)
+    {
+        if (_ventKickTimers.Remove(playerId, out var timer))
+        {
+            timer.Cancel();
+        }
+    }
+
     public void Dispose()
     {
-        RoundTimer?.Cancel();
-        PotatoTimer?.Cancel();
-        foreach (var cts in VentKickTimers.Values)
+        _roundTimer?.Cancel();
+        _potatoTimer?.Cancel();
+        foreach (var timer in _ventKickTimers.Values)
         {
-            cts.Cancel();
+            timer.Cancel();
         }
-        VentKickTimers.Clear();
+        _ventKickTimers.Clear();
     }
 }

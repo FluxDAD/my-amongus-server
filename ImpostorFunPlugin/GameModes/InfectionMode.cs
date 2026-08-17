@@ -1,5 +1,6 @@
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth.Customization;
+using ImpostorFunPlugin.Common;
 using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.GameModes;
@@ -18,26 +19,19 @@ namespace ImpostorFunPlugin.GameModes;
 /// </summary>
 public static class Infection
 {
-    private static readonly Random Rng = new();
-
     public static void AssignPatientZero(IGame game, GameSession session, ILogger logger)
     {
-        var players = game.Players
-            .Where(p => p.Character is { PlayerInfo.IsDead: false })
-            .ToList();
-
-        if (players.Count == 0)
+        var patientZero = PlayerLookup.PickRandomAlive(game);
+        if (patientZero is null)
         {
             return;
         }
 
-        var patientZero = players[Rng.Next(players.Count)];
-        var playerId = patientZero.Character!.PlayerInfo!.PlayerId;
-        session.InfectedPlayerIds.Add(playerId);
+        session.InfectedPlayerIds.Add(patientZero.PlayerInfo!.PlayerId);
 
         logger.LogInformation(
             "[Infection] {Player} ist der primaere Infizierte (Patient Null).",
-            patientZero.Character.PlayerInfo.PlayerName);
+            patientZero.PlayerInfo.PlayerName);
 
         // Optional: Farbe/Kosmetik des Patient Null visuell hervorheben,
         // z.B. via game.GameNet-RPC fuer SetColor.

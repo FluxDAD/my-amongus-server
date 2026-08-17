@@ -1,6 +1,8 @@
 using Impostor.Api.Events.Player;
 using Impostor.Api.Innersloth.Customization;
+using ImpostorFunPlugin.Common;
 using ImpostorFunPlugin.GameModes;
+using ImpostorFunPlugin.Listeners;
 using ImpostorFunPlugin.Services;
 using Microsoft.Extensions.Logging;
 
@@ -73,6 +75,26 @@ public class PluginCommands
         var session = GameModeListener.Manager.GetOrCreateSession(e.Game);
         var senderName = e.PlayerControl.PlayerInfo?.PlayerName ?? "Unbekannt";
 
+        // -----------------------------------------------------------------
+        // /sethat, /setskin, /setpet, /setvisor <ID> -> Kosmetik setzen.
+        // Kein serverseitiges Whitelisting der IDs -> es lassen sich auch
+        // Items setzen, die der Spieler nie freigeschaltet hat.
+        // -----------------------------------------------------------------
+        if (CosmeticSlot.ByCommand.TryGetValue(commandName, out var slot))
+        {
+            if (parts.Length != 2 || !int.TryParse(parts[1], out var cosmeticId))
+            {
+                await ReplyAsync(e, $"Nutzung: /{slot.CommandName} <ID>");
+                return;
+            }
+
+            await slot.ApplyAsync(e.PlayerControl, cosmeticId);
+            await ReplyAsync(e, $"{slot.DisplayName} ID {cosmeticId} ausgeruestet!");
+            _logger.LogInformation(
+                "[Cmd] {Sender} setzt /{Command} {CosmeticId}", senderName, slot.CommandName, cosmeticId);
+            return;
+        }
+
         switch (commandName)
         {
             // -----------------------------------------------------------
@@ -142,17 +164,9 @@ public class PluginCommands
             // -----------------------------------------------------------
             case "copy" when parts.Length == 2:
             {
-                var sourcePlayer = FindPlayerInLobby(e, parts[1]);
-                if (sourcePlayer is null)
-                {
-                    await ReplyAsync(e, $"Spieler '{parts[1]}' ist nicht in der Lobby.");
-                    break;
-                }
-
-                var outfit = OutfitHelper.TryGetOutfit(sourcePlayer);
+                var outfit = await TryReadOutfitAsync(e, parts[1]);
                 if (outfit is null)
                 {
-                    await ReplyAsync(e, $"Konnte das Outfit von '{parts[1]}' nicht auslesen.");
                     break;
                 }
 
@@ -189,47 +203,6 @@ public class PluginCommands
                 break;
             }
 
-            // -----------------------------------------------------------
-            // /sethat <ID> -> Setzt dir jeden beliebigen Hut auf.
-            // -----------------------------------------------------------
-            case "sethat" when parts.Length == 2 && int.TryParse(parts[1], out var hatId):
-                // Kein serverseitiges Whitelisting der Hut-ID -> es lassen sich
-                // auch Huete setzen, die der Spieler nie freigeschaltet hat.
-                await e.PlayerControl.RpcSetHatAsync(hatId);
-                await ReplyAsync(e, $"Hut ID {hatId} ausgeruestet!");
-                _logger.LogInformation("[Cmd] {Sender} setzt /sethat {HatId}", senderName, hatId);
-                break;
-
-            // -----------------------------------------------------------
-            // /setskin <ID> -> Setzt dir jeden beliebigen Skin auf.
-            // -----------------------------------------------------------
-            case "setskin" when parts.Length == 2 && int.TryParse(parts[1], out var skinId):
-                await e.PlayerControl.RpcSetSkinAsync(skinId);
-                await ReplyAsync(e, $"Skin ID {skinId} ausgeruestet!");
-                _logger.LogInformation("[Cmd] {Sender} setzt /setskin {SkinId}", senderName, skinId);
-                break;
-
-            // -----------------------------------------------------------
-            // /setpet <ID> -> Gibt dir jedes beliebige Haustier.
-            // -----------------------------------------------------------
-            case "setpet" when parts.Length == 2 && int.TryParse(parts[1], out var petId):
-                await e.PlayerControl.RpcSetPetAsync(petId);
-                await ReplyAsync(e, $"Pet ID {petId} ausgeruestet!");
-                _logger.LogInformation("[Cmd] {Sender} setzt /setpet {PetId}", senderName, petId);
-                break;
-
-            // -----------------------------------------------------------
-            // /setvisor <ID> -> Setzt dir jeden beliebigen Visor auf.
-            // Ergaenzt, damit sich auch der Host vollstaendig (inkl. Visor)
-            // einkleiden kann, bevor er das Outfit per /bot copy an einen
-            // Bot weitergibt.
-            // -----------------------------------------------------------
-            case "setvisor" when parts.Length == 2 && int.TryParse(parts[1], out var visorId):
-                await e.PlayerControl.RpcSetVisorAsync(visorId);
-                await ReplyAsync(e, $"Visor ID {visorId} ausgeruestet!");
-                _logger.LogInformation("[Cmd] {Sender} setzt /setvisor {VisorId}", senderName, visorId);
-                break;
-
             default:
                 await ReplyAsync(e, "Unbekannter Befehl.");
                 break;
@@ -253,15 +226,30 @@ public class PluginCommands
         _ => nameof(GameMode.Classic),
     };
 
+    private static Task ReplyAsync(IPlayerChatEvent e, string text) => ChatHelper.ReplyAsync(e, text);
+
     /// <summary>
-    /// Sucht einen Spieler anhand seines aktuellen Anzeigenamens, der GERADE
-    /// in der Lobby (also im selben IGame) verbunden ist. Gibt null zurueck,
-    /// wenn niemand mit diesem Namen gefunden wird.
+    /// Sucht den Spieler in der Lobby, liest sein Outfit aus und meldet dem
+    /// Absender, welcher der beiden Schritte fehlgeschlagen ist.
     /// </summary>
-    private static IPlayerControl? FindPlayerInLobby(IPlayerChatEvent e, string name) =>
-        e.Game.Players
-            .Select(p => p.Character)
-            .FirstOrDefault(c => c?.PlayerInfo?.PlayerName?.Equals(name, StringComparison.OrdinalIgnoreCase) == true);
+    private static async Task<OutfitSnapshot?> TryReadOutfitAsync(IPlayerChatEvent e, string playerName)
+    {
+        var sourcePlayer = PlayerLookup.FindByName(e.Game, playerName);
+        if (sourcePlayer is null)
+        {
+            await ReplyAsync(e, $"Spieler '{playerName}' ist nicht in der Lobby.");
+            return null;
+        }
+
+        var outfit = OutfitHelper.TryGetOutfit(sourcePlayer);
+        if (outfit is null)
+        {
+            await ReplyAsync(e, $"Konnte das Outfit von '{playerName}' nicht auslesen.");
+            return null;
+        }
+
+        return outfit;
+    }
 
     // =====================================================================
     // 6) FAKE-SPIELER / BOTS
@@ -269,46 +257,37 @@ public class PluginCommands
 
     private async Task HandleBotCommandAsync(IPlayerChatEvent e, string[] parts)
     {
+        var subCommand = parts.Length >= 2 ? parts[1] : string.Empty;
+
         // /bot add <Name> [<FarbeID> <HutID> <SkinID> <PetID> <VisorID>]
         // Werden keine Zahlen angegeben, wird komplett zufaellig ausgeruestet.
-        if (parts.Length >= 3 && parts[1].Equals("add", StringComparison.OrdinalIgnoreCase))
+        if (parts.Length >= 3 && subCommand.Equals("add", StringComparison.OrdinalIgnoreCase))
         {
             var name = parts[2];
 
             if (parts.Length == 3)
             {
-                var ok = await _botManager.AddBotWithRandomOutfitAsync(e.Game, name);
-                await ReplyAsync(e, ok
-                    ? $"Bot '{name}' mit zufaelliger Ausruestung hinzugefuegt."
-                    : $"Bot '{name}' konnte nicht hinzugefuegt werden (siehe Server-Log).");
+                var addedRandom = await _botManager.AddBotAsync(e.Game, name, CosmeticRandomizer.RandomOutfit());
+                await ReplyBotAddedAsync(e, name, addedRandom, "mit zufaelliger Ausruestung ");
                 return;
             }
 
-            if (parts.Length != 8)
+            if (!OutfitSnapshot.TryParse(parts[3..], out var outfit))
             {
-                await ReplyAsync(e, "Nutzung: /bot add <Name> [<FarbeID> <HutID> <SkinID> <PetID> <VisorID>]");
+                await ReplyAsync(
+                    e,
+                    "Nutzung: /bot add <Name> [<FarbeID> <HutID> <SkinID> <PetID> <VisorID>] - "
+                    + "Farbe/Hut/Skin/Pet/Visor muessen Zahlen sein.");
                 return;
             }
 
-            if (!byte.TryParse(parts[3], out var colorId) ||
-                !int.TryParse(parts[4], out var hatId) ||
-                !int.TryParse(parts[5], out var skinId) ||
-                !int.TryParse(parts[6], out var petId) ||
-                !int.TryParse(parts[7], out var visorId))
-            {
-                await ReplyAsync(e, "Farbe/Hut/Skin/Pet/Visor muessen Zahlen sein.");
-                return;
-            }
-
-            var added = await _botManager.AddBotAsync(e.Game, name, colorId, hatId, skinId, petId, visorId);
-            await ReplyAsync(e, added
-                ? $"Bot '{name}' hinzugefuegt."
-                : $"Bot '{name}' konnte nicht hinzugefuegt werden (siehe Server-Log).");
+            var added = await _botManager.AddBotAsync(e.Game, name, outfit);
+            await ReplyBotAddedAsync(e, name, added);
             return;
         }
 
         // /bot remove <Name>
-        if (parts.Length == 3 && parts[1].Equals("remove", StringComparison.OrdinalIgnoreCase))
+        if (parts.Length == 3 && subCommand.Equals("remove", StringComparison.OrdinalIgnoreCase))
         {
             var ok = await _botManager.RemoveBotAsync(e.Game, parts[2]);
             await ReplyAsync(e, ok ? $"Bot '{parts[2]}' entfernt." : $"Bot '{parts[2]}' nicht gefunden.");
@@ -316,7 +295,7 @@ public class PluginCommands
         }
 
         // /bot clear
-        if (parts.Length == 2 && parts[1].Equals("clear", StringComparison.OrdinalIgnoreCase))
+        if (parts.Length == 2 && subCommand.Equals("clear", StringComparison.OrdinalIgnoreCase))
         {
             var removed = await _botManager.ClearBotsAsync(e.Game);
             await ReplyAsync(e, $"{removed} Bot(s) entfernt.");
@@ -324,32 +303,29 @@ public class PluginCommands
         }
 
         // /bot copy <BotName> <SpielerName> -> Outfit eines Lobby-Spielers auf den Bot uebertragen.
-        if (parts.Length == 4 && parts[1].Equals("copy", StringComparison.OrdinalIgnoreCase))
+        if (parts.Length == 4 && subCommand.Equals("copy", StringComparison.OrdinalIgnoreCase))
         {
             var botName = parts[2];
             var sourceName = parts[3];
 
-            var sourcePlayer = FindPlayerInLobby(e, sourceName);
-            if (sourcePlayer is null)
+            var outfit = await TryReadOutfitAsync(e, sourceName);
+            if (outfit is null)
             {
-                await ReplyAsync(e, $"Spieler '{sourceName}' ist nicht in der Lobby.");
                 return;
             }
 
-            var ok = await _botManager.CopyOutfitToBotAsync(e.Game, botName, sourcePlayer);
+            var ok = await _botManager.CopyOutfitToBotAsync(e.Game, botName, outfit);
             await ReplyAsync(e, ok
                 ? $"Outfit von '{sourceName}' auf Bot '{botName}' uebertragen."
-                : $"Bot '{botName}' nicht gefunden oder Outfit konnte nicht gelesen werden.");
+                : $"Bot '{botName}' nicht gefunden.");
             return;
         }
 
         await ReplyAsync(e, "Nutzung: /bot add|remove|clear|copy ...");
     }
 
-    private static Task ReplyAsync(IPlayerChatEvent e, string text)
-    {
-        // BEISPIEL: Systemnachricht nur an den Absender senden.
-        // return e.PlayerControl.SendChatToPlayerAsync($"[Plugin] {text}");
-        return Task.CompletedTask;
-    }
+    private static Task ReplyBotAddedAsync(IPlayerChatEvent e, string name, bool added, string detail = "") =>
+        ReplyAsync(e, added
+            ? $"Bot '{name}' {detail}hinzugefuegt."
+            : $"Bot '{name}' konnte nicht hinzugefuegt werden (siehe Server-Log).");
 }

@@ -1,6 +1,6 @@
 using Impostor.Api.Games;
 using Impostor.Api.Innersloth.Customization;
-using ImpostorFunPlugin.GameModes;
+using ImpostorFunPlugin.Common;
 using Microsoft.Extensions.Logging;
 
 namespace ImpostorFunPlugin.Services;
@@ -35,12 +35,12 @@ public class BotManager
         _logger = logger;
     }
 
-    public async Task<bool> AddBotAsync(IGame game, string name, byte colorId, int hatId, int skinId, int petId, int visorId)
+    public async Task<bool> AddBotAsync(IGame game, string name, OutfitSnapshot outfit)
     {
         try
         {
             var bots = GetBotList(game);
-            if (bots.Any(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            if (FindBot(bots, name) is not null)
             {
                 _logger.LogWarning("[Bot] Ein Bot namens '{Name}' existiert bereits.", name);
                 return false;
@@ -49,11 +49,7 @@ public class BotManager
             var fakePlayer = new FakePlayer
             {
                 Name = name,
-                ColorId = colorId,
-                HatId = hatId,
-                SkinId = skinId,
-                PetId = petId,
-                VisorId = visorId,
+                Outfit = outfit,
             };
 
             // --- HIER: tatsaechlichen Spawn ueber Impostor.Api ergaenzen -----
@@ -61,17 +57,13 @@ public class BotManager
             //
             // var clientId = game.AllocateFreeClientId();
             // var playerControl = await game.SpawnFakePlayerAsync(clientId, name);
-            // await playerControl.RpcSetColorAsync(colorId);
-            // await playerControl.RpcSetHatAsync(hatId);
-            // await playerControl.RpcSetSkinAsync(skinId);
-            // await playerControl.RpcSetPetAsync(petId);
-            // await playerControl.RpcSetVisorAsync(visorId);
+            // await OutfitHelper.ApplyOutfitAsync(playerControl, outfit);
             // fakePlayer.PlayerControl = playerControl;
 
             bots.Add(fakePlayer);
             _logger.LogInformation(
                 "[Bot] '{Name}' hinzugefuegt (Farbe {Color}, Hut {Hat}, Skin {Skin}, Pet {Pet}, Visor {Visor}).",
-                name, colorId, hatId, skinId, petId, visorId);
+                name, outfit.ColorId, outfit.HatId, outfit.SkinId, outfit.PetId, outfit.VisorId);
 
             await Task.CompletedTask;
             return true;
@@ -83,26 +75,10 @@ public class BotManager
         }
     }
 
-    /// <summary>
-    /// Vereinfachtes Spawnen: /bot add <n> ohne Ausruestungs-Zahlen ->
-    /// zufaellige, aber gueltige Farbe/Hut/Skin/Pet/Visor auswaehlen.
-    /// </summary>
-    public Task<bool> AddBotWithRandomOutfitAsync(IGame game, string name)
-    {
-        return AddBotAsync(
-            game,
-            name,
-            CosmeticRandomizer.RandomColor(),
-            CosmeticRandomizer.RandomHat(),
-            CosmeticRandomizer.RandomSkin(),
-            CosmeticRandomizer.RandomPet(),
-            CosmeticRandomizer.RandomVisor());
-    }
-
     public async Task<bool> RemoveBotAsync(IGame game, string name)
     {
         var bots = GetBotList(game);
-        var bot = bots.FirstOrDefault(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var bot = FindBot(bots, name);
         if (bot is null)
         {
             return false;
@@ -134,60 +110,39 @@ public class BotManager
     }
 
     /// <summary>
-    /// /bot copy <BotName> <SpielerName> -> liest das aktuelle Outfit eines
-    /// Spielers, der GERADE in der Lobby ist, aus und zieht es dem Bot an.
+    /// /bot copy <BotName> <SpielerName> -> zieht dem Bot das Outfit an, das
+    /// von einem Spieler in der Lobby ausgelesen wurde.
     /// </summary>
-    public async Task<bool> CopyOutfitToBotAsync(IGame game, string botName, IPlayerControl sourcePlayer)
+    public async Task<bool> CopyOutfitToBotAsync(IGame game, string botName, OutfitSnapshot outfit)
     {
-        var bots = GetBotList(game);
-        var bot = bots.FirstOrDefault(b => b.Name.Equals(botName, StringComparison.OrdinalIgnoreCase));
+        var bot = FindBot(GetBotList(game), botName);
         if (bot is null)
         {
             return false;
         }
 
-        var outfit = OutfitHelper.TryGetOutfit(sourcePlayer);
-        if (outfit is null)
-        {
-            return false;
-        }
-
-        bot.ColorId = outfit.ColorId;
-        bot.HatId = outfit.HatId;
-        bot.SkinId = outfit.SkinId;
-        bot.PetId = outfit.PetId;
-        bot.VisorId = outfit.VisorId;
+        bot.Outfit = outfit;
 
         if (bot.PlayerControl is not null)
         {
             await OutfitHelper.ApplyOutfitAsync(bot.PlayerControl, outfit);
         }
 
-        _logger.LogInformation("[Bot] Outfit von {Source} auf Bot '{Bot}' kopiert.",
-            sourcePlayer.PlayerInfo?.PlayerName, botName);
+        _logger.LogInformation("[Bot] Outfit auf Bot '{Bot}' kopiert.", botName);
         return true;
     }
 
-    private List<FakePlayer> GetBotList(IGame game)
-    {
-        if (!_bots.TryGetValue(game, out var list))
-        {
-            list = new List<FakePlayer>();
-            _bots[game] = list;
-        }
-        return list;
-    }
+    private List<FakePlayer> GetBotList(IGame game) => _bots.GetOrAdd(game, _ => new List<FakePlayer>());
+
+    private static FakePlayer? FindBot(List<FakePlayer> bots, string name) =>
+        bots.FirstOrDefault(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>Repraesentiert einen Fake-Spieler samt vollstaendig einstellbarer Kosmetik.</summary>
 public class FakePlayer
 {
     public required string Name { get; init; }
-    public byte ColorId { get; set; }
-    public int HatId { get; set; }
-    public int SkinId { get; set; }
-    public int PetId { get; set; }
-    public int VisorId { get; set; }
+    public required OutfitSnapshot Outfit { get; set; }
 
     /// <summary>Wird gesetzt, sobald der Bot tatsaechlich als PlayerControl gespawnt wurde.</summary>
     public IPlayerControl? PlayerControl { get; set; }
